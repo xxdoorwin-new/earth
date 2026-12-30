@@ -1,0 +1,322 @@
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  user-select: none;
+}
+
+html,
+body,
+#app {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: #03060e;
+  font-family: "Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI", system-ui, sans-serif;
+  color: #f1f5f9;
+}
+
+#earth-canvas,
+#labels-canvas {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+#labels-canvas {
+  pointer-events: none;
+  z-index: 2;
+}
+
+/* Top-right Time & Lunar Calendar Glassmorphism Badge */
+#hud-top-right {
+  position: fixed;
+  top: 28px;
+  right: 32px;
+  z-index: 10;
+  min-width: 285px;
+  padding: 18px 22px;
+  border-radius: 16px;
+  background: rgba(8, 15, 32, 0.56);
+  border: 1px solid rgba(148, 197, 255, 0.18);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.45);
+  text-align: right;
+  pointer-events: none;
+}
+
+.hud-time {
+  font-size: 42px;
+  font-weight: 300;
+  letter-spacing: 2px;
+  line-height: 1.08;
+  color: #f8fafc;
+  font-variant-numeric: tabular-nums;
+  text-shadow: 0 2px 14px rgba(56, 189, 248, 0.35);
+}
+
+.hud-date {
+  margin-top: 6px;
+  font-size: 14px;
+  color: #cbd5e1;
+  letter-spacing: 0.6px;
+}
+
+.hud-lunar {
+  margin-top: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  font-size: 14px;
+  color: #fde68a;
+  font-weight: 500;
+}
+
+.hud-pill {
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  background: rgba(251, 191, 36, 0.16);
+  border: 1px solid rgba(251, 191, 36, 0.35);
+  color: #fef08a;
+}
+
+.hud-meta {
+  margin-top: 10px;
+  padding-top: 9px;
+  border-top: 1px solid rgba(148, 163, 184, 0.16);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 11.5px;
+  color: #94a3b8;
+}
+
+/* Moon Phase Caption dynamically aligned right under the top-left 3D Moon */
+#moon-caption {
+  position: fixed;
+  top: 32%;
+  left: 16%;
+  transform: translateX(-50%);
+  z-index: 8;
+  padding: 4px 12px;
+  border-radius: 999px;
+  background: rgba(8, 15, 32, 0.48);
+  border: 1px solid rgba(148, 197, 255, 0.16);
+  font-size: 12px;
+  color: #cbd5e1;
+  letter-spacing: 0.5px;
+  pointer-events: none;
+  white-space: nowrap;
+}
+
+/* Bottom-right Temperature Legend (positioned safely above Windows taskbar) */
+#temp-legend {
+  position: fixed;
+  bottom: 78px;
+  right: 32px;
+  z-index: 9;
+  width: 220px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: rgba(8, 15, 32, 0.52);
+  border: 1px solid rgba(148, 197, 255, 0.16);
+  backdrop-filter: blur(10px);
+  pointer-events: none;
+}
+
+.legend-title {
+  font-size: 11px;
+  color: #cbd5e1;
+  margin-bottom: 6px;
+}
+
+.legend-bar {
+  height: 7px;
+  border-radius: 999px;
+  background: linear-gradient(
+    90deg,
+    rgb(45, 70, 210) 0%,
+    rgb(30, 145, 245) 22%,
+    rgb(35, 215, 225) 42%,
+    rgb(75, 220, 125) 58%,
+    rgb(235, 220, 65) 75%,
+    rgb(250, 130, 40) 88%,
+    rgb(225, 35, 45) 100%
+  );
+}
+
+.legend-ticks {
+  margin-top: 4px;
+  display: flex;
+  justify-content: space-between;
+  font-size: 10px;
+  color: #94a3b8;
+}
+
+/* Bottom-left Earth Click-Probe Card (shown on click in Foreground/Preview mode) */
+#probe-card {
+  position: fixed;
+  bottom: 78px;
+  left: 32px;
+  z-index: 18;
+  display: none;
+  min-width: 265px;
+  padding: 14px 16px;
+  border-radius: 14px;
+  background: rgba(8, 15, 32, 0.78);
+  border: 1px solid rgba(56, 189, 248, 0.36);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.52);
+  color: #f1f5f9;
+  font-size: 12.5px;
+}
+
+.probe-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.18);
+}
+
+.probe-title {
+  font-weight: 600;
+  color: #7dd3fc;
+  font-size: 13px;
+}
+
+.probe-close {
+  background: transparent;
+  border: none;
+  color: #94a3b8;
+  font-size: 16px;
+  cursor: pointer;
+  line-height: 1;
+  padding: 0 4px;
+}
+
+.probe-close:hover {
+  color: #f8fafc;
+}
+
+.probe-grid {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 5px 12px;
+}
+
+.probe-k {
+  color: #94a3b8;
+}
+
+.probe-v {
+  color: #f8fafc;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Preview-only floating controls (hidden when running as Windows desktop wallpaper) */
+#preview-controls {
+  position: fixed;
+  bottom: 24px;
+  left: 24px;
+  z-index: 20;
+}
+
+.preview-toggle-btn {
+  padding: 8px 14px;
+  border-radius: 10px;
+  border: 1px solid rgba(148, 197, 255, 0.28);
+  background: rgba(15, 23, 42, 0.78);
+  color: #e2e8f0;
+  font-size: 13px;
+  cursor: pointer;
+  backdrop-filter: blur(10px);
+}
+
+.preview-toggle-btn:hover {
+  background: rgba(30, 41, 59, 0.9);
+}
+
+.preview-panel {
+  margin-top: 10px;
+  width: 290px;
+  padding: 14px 16px;
+  border-radius: 14px;
+  background: rgba(10, 18, 36, 0.88);
+  border: 1px solid rgba(148, 197, 255, 0.22);
+  backdrop-filter: blur(14px);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+}
+
+.panel-section + .panel-section {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid rgba(148, 163, 184, 0.16);
+}
+
+.panel-heading {
+  font-size: 12px;
+  font-weight: 600;
+  color: #7dd3fc;
+  margin-bottom: 8px;
+}
+
+.panel-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 7px;
+  font-size: 12px;
+  color: #cbd5e1;
+}
+
+.panel-row select,
+.panel-row input[type='range'] {
+  width: 155px;
+  background: rgba(15, 23, 42, 0.9);
+  color: #f8fafc;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  border-radius: 6px;
+  padding: 3px 6px;
+  font-size: 12px;
+}
+
+.layer-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px 10px;
+}
+
+.layer-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: #e2e8f0;
+  cursor: pointer;
+}
+
+.panel-actions {
+  margin-top: 12px;
+  display: flex;
+  justify-content: flex-end;
+}
+
+.panel-actions button {
+  padding: 6px 12px;
+  border-radius: 8px;
+  border: 1px solid rgba(56, 189, 248, 0.4);
+  background: rgba(14, 116, 144, 0.45);
+  color: #e0f2fe;
+  font-size: 12px;
+  cursor: pointer;
+}
