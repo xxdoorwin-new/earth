@@ -1,26 +1,13 @@
 import { getLunarCalendarInfo } from './astronomy';
+import { trGlobe } from './globeL10n';
+import {
+  ALL_LAYER_KEYS,
+  getFrontendStrings,
+  getMoonPhaseLabel,
+  isRtlLanguage,
+  SUPPORTED_LANGUAGES
+} from './i18n';
 import type { AppConfig, EarthProbeInfo, ISSState, LayerConfig, MoonInfo, WeatherGrid } from './types';
-
-const LAYER_LABELS: Array<{ key: keyof LayerConfig; label: string }> = [
-  { key: 'dayNight', label: '昼夜更替' },
-  { key: 'cityLights', label: '城市夜景灯' },
-  { key: 'temperature', label: '温度分布图' },
-  { key: 'windParticles', label: '大气环流流线' },
-  { key: 'cloudsAndRain', label: '云层与降雨' },
-  { key: 'riversAndMountains', label: '山川与河流线' },
-  { key: 'geoLabels', label: '山川城市标注' },
-  { key: 'graticule', label: '经纬线网格' },
-  { key: 'aurora', label: '南北极极光' },
-  { key: 'iss', label: '空间站 (ISS & 天宫)' },
-  { key: 'satellites', label: '实时人造卫星' },
-  { key: 'flights', label: '实时民航客机' },
-  { key: 'geology', label: '地震/自然事件' },
-  { key: 'oceanCurrents', label: '全球大洋洋流' },
-  { key: 'airQuality', label: '全球空气质量(AQI)' },
-  { key: 'migrationAndRoutes', label: '候鸟迁徙与海运光缆' },
-  { key: 'moon', label: '上方实时月相' },
-  { key: 'hud', label: '右上角时间农历' }
-];
 
 const TIMEZONES: Array<{ offset: number; label: string }> = [
   { offset: 8, label: '东八区 UTC+8 (北京)' },
@@ -44,6 +31,8 @@ export class HudManager {
   private onManualWeatherRefresh: () => void;
   private onProbeClose: () => void;
   private isWebViewHost: boolean;
+  private currentLang = 'en';
+  private lastProbeInfo: EarthProbeInfo | null = null;
 
   constructor(
     onConfigChange: (next: AppConfig) => void,
@@ -62,8 +51,14 @@ export class HudManager {
     // Detect if hosted inside our native C# WebView2 desktop wallpaper shell
     this.isWebViewHost = Boolean((window as unknown as { chrome?: { webview?: unknown } }).chrome?.webview);
 
+    this.renderTempLegend('en');
+  }
+
+  private renderTempLegend(lang: string): void {
+    const s = getFrontendStrings(lang);
+    this.tempLegendEl.dir = isRtlLanguage(lang) ? 'rtl' : 'ltr';
     this.tempLegendEl.innerHTML = `
-      <div class="legend-title">地表温度 (°C)</div>
+      <div class="legend-title">${s.tempLegendTitle}</div>
       <div class="legend-bar"></div>
       <div class="legend-ticks">
         <span>-35°</span><span>-15°</span><span>0°</span><span>15°</span><span>30°</span><span>40°</span>
@@ -81,56 +76,101 @@ export class HudManager {
     flightCount = 0,
     satCount = 0
   ): void {
+    const lang = config.language || 'en';
+    if (lang !== this.currentLang) {
+      this.currentLang = lang;
+      this.renderTempLegend(lang);
+      if (this.lastProbeInfo) {
+        this.renderProbe(this.lastProbeInfo);
+      }
+    }
+    const s = getFrontendStrings(lang);
+    const rtl = isRtlLanguage(lang);
+    const isZh = lang === 'zh-CN' || lang === 'zh-TW';
+
     const now = new Date();
     const cal = getLunarCalendarInfo(now, config.timezoneOffset);
 
+    // Format localized Gregorian date + weekday for non-Chinese languages
+    let dateLine = `${cal.dateStr} · ${cal.weekdayZh}`;
+    if (!isZh) {
+      try {
+        const tzMs = now.getTime() + config.timezoneOffset * 3600000;
+        const shifted = new Date(tzMs);
+        dateLine = new Intl.DateTimeFormat(lang, {
+          year: 'numeric',
+          month: 'short',
+          day: 'numeric',
+          weekday: 'short',
+          timeZone: 'UTC'
+        }).format(shifted);
+      } catch {
+        // fallback to default
+      }
+    }
+
     // 1. Top-Right Clock & Lunar Badge
     this.hudEl.style.display = config.layers.hud ? 'block' : 'none';
+    this.hudEl.dir = rtl ? 'rtl' : 'ltr';
     if (config.layers.hud) {
+      const tzSign = config.timezoneOffset >= 0 ? '+' : '';
+      const tzShort = isZh ? config.timezoneLabel : `UTC${tzSign}${config.timezoneOffset}`;
       const modeText =
         config.rotationMode === 'fixed'
-          ? `${config.timezoneLabel} · 固定居中`
-          : `地球自转 ${config.rotationSpeed.toFixed(1)}°/s`;
+          ? `${tzShort} · ${s.fixedCenter}`
+          : `${s.rotating} ${config.rotationSpeed.toFixed(1)}°/s`;
 
-      const weatherTime = new Date(weather.updatedAt).toLocaleTimeString('zh-CN', {
-        hour: '2-digit',
-        minute: '2-digit'
-      });
+      let weatherTime = '';
+      try {
+        weatherTime = new Date(weather.updatedAt).toLocaleTimeString(lang, {
+          hour: '2-digit',
+          minute: '2-digit',
+          hour12: false
+        });
+      } catch {
+        weatherTime = new Date(weather.updatedAt).toTimeString().slice(0, 5);
+      }
       const weatherText =
         weather.source === 'open-meteo'
-          ? `${liveSatClouds ? '卫星云图+实时气象' : '实时气象'} · ${weatherTime}`
+          ? `${liveSatClouds ? s.satCloudsAndWeather : s.liveWeather} · ${weatherTime}`
           : liveSatClouds
-            ? '卫星云图已同步 · 气象加载中'
-            : '气象模型 · 正在同步';
+            ? s.satSyncedWeatherLoading
+            : s.weatherModelSyncing;
 
-      const fmtCoord = (s: ISSState) =>
-        `${Math.abs(s.lat).toFixed(1)}°${s.lat >= 0 ? 'N' : 'S'} ${Math.abs(s.lon).toFixed(1)}°${s.lon >= 0 ? 'E' : 'W'} · ${Math.round(s.altitudeKm)}km`;
-      const issText = iss ? `ISS ${iss.live ? '[实时]' : '[推演]'} ${fmtCoord(iss)}` : '';
-      const tgText = tiangong ? `天宫 ${tiangong.live ? '[实时]' : '[推演]'} ${fmtCoord(tiangong)}` : '';
+      const fmtCoord = (st: ISSState) =>
+        `${Math.abs(st.lat).toFixed(1)}°${st.lat >= 0 ? 'N' : 'S'} ${Math.abs(st.lon).toFixed(1)}°${st.lon >= 0 ? 'E' : 'W'} · ${Math.round(st.altitudeKm)}km`;
+      const issText = iss ? `ISS ${iss.live ? s.liveTag : s.simTag} ${fmtCoord(iss)}` : '';
+      const tgText = tiangong ? `${s.tiangong} ${tiangong.live ? s.liveTag : s.simTag} ${fmtCoord(tiangong)}` : '';
 
       this.hudEl.innerHTML = `
         <div class="hud-time">${cal.timeStr}</div>
-        <div class="hud-date">${cal.dateStr} · ${cal.weekdayZh}</div>
-        <div class="hud-lunar">
-          <span>${cal.ganZhiYear}${cal.zodiac ? `(${cal.zodiac})` : ''} ${cal.lunarMonthDay}</span>
-          ${cal.solarTerm ? `<span class="hud-pill">${cal.solarTerm}</span>` : ''}
-        </div>
+        <div class="hud-date">${dateLine}</div>
+        ${
+          isZh
+            ? `<div class="hud-lunar">
+                <span>${cal.ganZhiYear}${cal.zodiac ? `(${cal.zodiac})` : ''} ${cal.lunarMonthDay}</span>
+                ${cal.solarTerm ? `<span class="hud-pill">${cal.solarTerm}</span>` : ''}
+              </div>`
+            : ''
+        }
         <div class="hud-meta">
           <span>${modeText}</span>
           <span>${weatherText}</span>
           ${config.layers.iss && issText ? `<span>${issText}</span>` : ''}
           ${config.layers.iss && tgText ? `<span style="color:#fde68a;">${tgText}</span>` : ''}
-          ${config.layers.flights && flightCount > 0 ? `<span style="color:#fef08a;">✈ 民航客机 [实时] ${flightCount} 架次</span>` : ''}
-          ${config.layers.satellites && satCount > 0 ? `<span style="color:#6ee7b7;">🛰 在轨卫星 [实时] ${satCount} 颗</span>` : ''}
+          ${config.layers.flights && flightCount > 0 ? `<span style="color:#fef08a;">${s.flightsLabel} ${s.liveTag} ${flightCount}${s.flightsUnit ? ' ' + s.flightsUnit : ''}</span>` : ''}
+          ${config.layers.satellites && satCount > 0 ? `<span style="color:#6ee7b7;">${s.satsLabel} ${s.liveTag} ${satCount}${s.satsUnit ? ' ' + s.satsUnit : ''}</span>` : ''}
         </div>
       `;
     }
 
     // 2. Moon phase caption under top 3D Moon
     this.moonCaptionEl.style.display = config.layers.moon && moon ? 'block' : 'none';
+    this.moonCaptionEl.dir = rtl ? 'rtl' : 'ltr';
     if (config.layers.moon && moon) {
       const pct = Math.round(moon.illumination * 100);
-      this.moonCaptionEl.innerHTML = `${moon.phaseNameZh} · 亮面 ${pct}% · 月龄 ${moon.ageDays.toFixed(1)}天`;
+      const phaseName = getMoonPhaseLabel(moon.phase, lang);
+      this.moonCaptionEl.innerHTML = `${phaseName} · ${s.moonIllum} ${pct}% · ${s.moonAge} ${moon.ageDays.toFixed(1)}${s.daysUnit}`;
     }
 
     // 3. Temperature legend
@@ -138,29 +178,34 @@ export class HudManager {
   }
 
   public renderProbe(info: EarthProbeInfo | null): void {
+    this.lastProbeInfo = info;
     if (!info) {
       this.probeCardEl.style.display = 'none';
       return;
     }
+    const s = getFrontendStrings(this.currentLang);
     const latStr = `${Math.abs(info.lat).toFixed(2)}°${info.lat >= 0 ? 'N' : 'S'}`;
     const lonStr = `${Math.abs(info.lon).toFixed(2)}°${info.lon >= 0 ? 'E' : 'W'}`;
+    const cityName = trGlobe(info.nearestCity, this.currentLang);
+    const windDir = trGlobe(info.windDirZh, this.currentLang);
     const nearText =
       info.nearestCityDistKm < 120
-        ? `${info.nearestCity}附近`
-        : `距${info.nearestCity} ${info.nearestCityDistKm}km`;
+        ? s.nearCity.replace('{city}', cityName)
+        : s.distCity.replace('{city}', cityName).replace('{km}', String(info.nearestCityDistKm));
 
     this.probeCardEl.style.display = 'block';
+    this.probeCardEl.dir = isRtlLanguage(this.currentLang) ? 'rtl' : 'ltr';
     this.probeCardEl.innerHTML = `
       <div class="probe-header">
-        <span class="probe-title">📍 地球探针 · ${nearText}</span>
-        <button class="probe-close" id="btn-close-probe" title="关闭">×</button>
+        <span class="probe-title">${s.probeTitle} · ${nearText}</span>
+        <button class="probe-close" id="btn-close-probe" title="${s.close}">×</button>
       </div>
       <div class="probe-grid">
-        <span class="probe-k">地理坐标</span><span class="probe-v">${latStr}, ${lonStr}</span>
-        <span class="probe-k">当地太阳时</span><span class="probe-v">${info.solarTimeStr} (${info.isDaylight ? '白天' : '黑夜'})</span>
-        <span class="probe-k">实时气温</span><span class="probe-v">${info.tempC.toFixed(1)} °C</span>
-        <span class="probe-k">实时风场</span><span class="probe-v">${info.windDirZh} · ${info.windSpeedMs.toFixed(1)} m/s</span>
-        <span class="probe-k">云量 / 降水</span><span class="probe-v">${info.cloudPct}% · ${info.precipMm > 0.1 ? `${info.precipMm} mm/h` : '无降水'}</span>
+        <span class="probe-k">${s.coordLabel}</span><span class="probe-v">${latStr}, ${lonStr}</span>
+        <span class="probe-k">${s.solarTimeLabel}</span><span class="probe-v">${info.solarTimeStr} (${info.isDaylight ? s.daylight : s.nighttime})</span>
+        <span class="probe-k">${s.liveTempLabel}</span><span class="probe-v">${info.tempC.toFixed(1)} °C</span>
+        <span class="probe-k">${s.liveWindLabel}</span><span class="probe-v">${windDir} · ${info.windSpeedMs.toFixed(1)} m/s</span>
+        <span class="probe-k">${s.cloudPrecipLabel}</span><span class="probe-v">${info.cloudPct}% · ${info.precipMm > 0.1 ? `${info.precipMm} mm/h` : s.noPrecip}</span>
       </div>
     `;
     document.getElementById('btn-close-probe')?.addEventListener('click', () => {
@@ -178,26 +223,38 @@ export class HudManager {
       return;
     }
 
+    const lang = config.language || 'en';
+    const s = getFrontendStrings(lang);
+    const isZh = lang === 'zh-CN' || lang === 'zh-TW';
+
     this.previewControlsEl.style.display = 'block';
     const isOpen = this.previewControlsEl.dataset.open === 'true';
 
     this.previewControlsEl.innerHTML = `
-      <button class="preview-toggle-btn" id="btn-toggle-panel">${isOpen ? '收起控制面板' : '⚙ 图层与时区设置'}</button>
+      <button class="preview-toggle-btn" id="btn-toggle-panel">${isOpen ? s.panelClose : s.panelOpen}</button>
       ${
         isOpen
           ? `
-        <div class="preview-panel">
+        <div class="preview-panel" dir="${isRtlLanguage(lang) ? 'rtl' : 'ltr'}">
           <div class="panel-section">
-            <div class="panel-heading">视角与旋转</div>
+            <div class="panel-heading">${s.panelView}</div>
             <div class="panel-row">
-              <label>模式</label>
-              <select id="sel-mode">
-                <option value="fixed" ${config.rotationMode === 'fixed' ? 'selected' : ''}>锁定指定时区</option>
-                <option value="rotate" ${config.rotationMode === 'rotate' ? 'selected' : ''}>自动旋转地球</option>
+              <label>${s.panelLanguage}</label>
+              <select id="sel-lang">
+                ${SUPPORTED_LANGUAGES.map(
+                  (l) => `<option value="${l.code}" ${lang === l.code ? 'selected' : ''}>${l.nativeName}</option>`
+                ).join('')}
               </select>
             </div>
             <div class="panel-row">
-              <label>时区</label>
+              <label>${s.panelMode}</label>
+              <select id="sel-mode">
+                <option value="fixed" ${config.rotationMode === 'fixed' ? 'selected' : ''}>${s.modeFixed}</option>
+                <option value="rotate" ${config.rotationMode === 'rotate' ? 'selected' : ''}>${s.modeRotate}</option>
+              </select>
+            </div>
+            <div class="panel-row">
+              <label>${s.panelTimezone}</label>
               <select id="sel-tz">
                 ${TIMEZONES.map(
                   (tz) =>
@@ -206,25 +263,25 @@ export class HudManager {
               </select>
             </div>
             <div class="panel-row">
-              <label>转速 (${config.rotationSpeed.toFixed(1)}°/s)</label>
+              <label>${s.panelSpeed} (${config.rotationSpeed.toFixed(1)}°/s)</label>
               <input id="rng-speed" type="range" min="0.5" max="12" step="0.5" value="${config.rotationSpeed}" />
             </div>
           </div>
           <div class="panel-section">
-            <div class="panel-heading">图层开关</div>
+            <div class="panel-heading">${s.panelLayers}</div>
             <div class="layer-grid">
-              ${LAYER_LABELS.map(
+              ${ALL_LAYER_KEYS.map(
                 (item) => `
                 <label class="layer-item">
                   <input type="checkbox" data-layer="${item.key}" ${config.layers[item.key] ? 'checked' : ''} />
-                  <span>${item.label}</span>
+                  <span>${isZh ? item.zh : item.en}</span>
                 </label>
               `
               ).join('')}
             </div>
           </div>
           <div class="panel-actions">
-            <button id="btn-refresh-weather">刷新实时气象</button>
+            <button id="btn-refresh-weather">${s.refreshWeather}</button>
           </div>
         </div>
       `
@@ -239,6 +296,11 @@ export class HudManager {
     });
 
     if (!isOpen) return;
+
+    document.getElementById('sel-lang')?.addEventListener('change', (e) => {
+      const nextLang = (e.target as HTMLSelectElement).value;
+      this.onConfigChange({ ...config, language: nextLang });
+    });
 
     document.getElementById('sel-mode')?.addEventListener('change', (e) => {
       const val = (e.target as HTMLSelectElement).value as 'fixed' | 'rotate';

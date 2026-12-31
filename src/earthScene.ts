@@ -1,7 +1,13 @@
 import * as THREE from 'three';
-import { getMoonInfo, getSubsolarPoint } from './astronomy';
+import {
+  FAMOUS_SPACECRAFT,
+  getMoonInfo,
+  getSubsolarPoint,
+  type TrackedSpacecraftState
+} from './astronomy';
 import {
   aqiToColor,
+  BIRD_FLYWAYS,
   ECOLOGY_ROUTES,
   OCEAN_CURRENTS,
   TECTONIC_PLATES,
@@ -10,9 +16,48 @@ import {
   type NaturalEvent,
   type SubseaNetworkData
 } from './ecologyService';
-import { advanceFlights, type FlightSnapshot } from './flightService';
+import {
+  advanceFlights,
+  fetchFlightRoute,
+  getCachedFlightRoute,
+  type FlightAircraft,
+  type FlightRouteInfo,
+  type FlightSnapshot
+} from './flightService';
 import { MAJOR_CITIES, MAJOR_MOUNTAINS, MAJOR_RIVERS } from './geoData';
+import { trGlobe } from './globeL10n';
+import {
+  CHUNYUN_FLOWS,
+  CHUNYUN_HUBS,
+  CIVILIZATION_NODES,
+  COMMONWEALTH_NODES,
+  HUMAN_GROUP_REGIONS,
+  INDUSTRY_HUBS,
+  RELIGION_REGIONS,
+  SILK_ROAD_PATHS,
+  TOURISM_FLOWS,
+  TOURISM_SPOTS,
+  WORLD_CUISINES,
+  WORLD_LANGUAGES
+} from './humanityData';
 import { altitudeKmToGlobeRadius, type TrackedSatellite } from './satelliteService';
+import {
+  AGRI_FISHERY_ITEMS,
+  COUNTRY_GDPS,
+  MINERAL_DEPOSITS,
+  POPULATION_CLUSTERS,
+  WILDLIFE_HABITATS
+} from './thematicData';
+import {
+  TRANSPORT_HUBS,
+  WORLD_HIGHWAYS,
+  WORLD_RAILWAYS
+} from './transportData';
+import {
+  buildPrecipitationIsohyets,
+  PRECIP_LANDMARKS,
+  type IsohyetSegmentBatch
+} from './precipitationContours';
 import type { AppConfig, EarthProbeInfo, ISSState, MoonInfo, WeatherGrid } from './types';
 import { buildWeatherTextures, sampleWeather } from './weatherService';
 
@@ -101,6 +146,8 @@ export class EarthScene {
   private tiangongMarker!: THREE.Mesh;
   private tiangongPulseRing!: THREE.Mesh;
   private tiangongState: ISSState | null = null;
+  private famousCraftNodes: Map<number, { orbit: THREE.Line; marker: THREE.Mesh; ring: THREE.Mesh }> = new Map();
+  private famousCraftStates: TrackedSpacecraftState[] = [];
   private flightSnapshot: FlightSnapshot = { aircraft: [], updatedAt: 0, source: 'cache' };
 
   private satellitePoints!: THREE.Points;
@@ -112,15 +159,35 @@ export class EarthScene {
   private cityAQIs: CityAQI[] = [];
 
   private oceanCurrentsGroup = new THREE.Group();
-  private currentFlowSplines: Array<{ curve: THREE.CatmullRomCurve3; isWarm: boolean }> = [];
-  private currentFlowDots!: THREE.Points;
+  private currentFlowSplines: Array<{ curve: THREE.CatmullRomCurve3; isWarm: boolean; name: string }> = [];
+  private currentFlowRibbons!: THREE.LineSegments;
 
-  private routesGroup = new THREE.Group();
+  private birdMigrationGroup = new THREE.Group();
   private flywaySplines: THREE.CatmullRomCurve3[] = [];
   private flywayDots!: THREE.Points;
+
+  private subseaShippingGroup = new THREE.Group();
   private subseaCablesMesh: THREE.LineSegments | null = null;
   private subseaNodesMesh: THREE.Points | null = null;
   private subseaNetwork: SubseaNetworkData | null = null;
+
+  private populationGroup = new THREE.Group();
+  private countryGdpGroup = new THREE.Group();
+  private mineralPoints!: THREE.Points;
+  private agriFisheryPoints!: THREE.Points;
+  private civilizationGroup = new THREE.Group();
+  private industryPoints!: THREE.Points;
+  private tourismGroup = new THREE.Group();
+  private tourismArcCurves: Array<{ curve: THREE.QuadraticBezierCurve3; label: string; primary?: boolean }> = [];
+  private tourismFlowDots!: THREE.Points;
+
+  private chunyunGroup = new THREE.Group();
+  private chunyunArcCurves: Array<{ curve: THREE.QuadraticBezierCurve3; weight: number }> = [];
+  private chunyunFlowDots!: THREE.Points;
+  private transportGroup = new THREE.Group();
+  private commonwealthGroup = new THREE.Group();
+  private precipContoursGroup = new THREE.Group();
+  private precipIsohyets: IsohyetSegmentBatch[] = [];
 
   private probePin!: THREE.Mesh;
   private raycaster = new THREE.Raycaster();
@@ -153,6 +220,13 @@ export class EarthScene {
   private animFrameId = 0;
   private lastRenderTime = 0;
   private elapsedSec = 0;
+  private flightAdvanceAccum = 0;
+  private visibleFlights: Array<{ ac: FlightAircraft; sx: number; sy: number }> = [];
+  private hoveredFlight: FlightAircraft | null = null;
+  private hoveredCursorX = 0;
+  private hoveredCursorY = 0;
+  private flightTooltipEl: HTMLElement | null = null;
+  private flightRouteDebounce: number | null = null;
   private sunDirLocal = new THREE.Vector3(1, 0, 0);
 
   constructor(
@@ -166,6 +240,15 @@ export class EarthScene {
     this.labelsCanvas = labelsCanvas;
     const ctx = labelsCanvas.getContext('2d');
     if (!ctx) throw new Error('Failed to initialize 2D labels canvas');
+    // Automatically localize all on-globe 2D canvas labels (measureText & fillText) for all 20 languages
+    const origMeasureText = ctx.measureText.bind(ctx);
+    const origFillText = ctx.fillText.bind(ctx);
+    ctx.measureText = (text: string) => origMeasureText(trGlobe(text, this.config.language));
+    ctx.fillText = (text: string, x: number, y: number, maxWidth?: number) => {
+      const translated = trGlobe(text, this.config.language);
+      if (maxWidth !== undefined) origFillText(translated, x, y, maxWidth);
+      else origFillText(translated, x, y);
+    };
     this.labelsCtx = ctx;
 
     this.renderer = new THREE.WebGLRenderer({
@@ -193,6 +276,7 @@ export class EarthScene {
     this.scene.add(this.earthGroup);
 
     this.isWebViewHost = Boolean((window as unknown as { chrome?: { webview?: unknown } }).chrome?.webview);
+    this.flightTooltipEl = document.getElementById('flight-tooltip');
     this.setupInteractions(canvas);
 
     this.buildStarField();
@@ -208,7 +292,19 @@ export class EarthScene {
     this.buildSatellites();
     this.buildGeologyPlates();
     this.buildOceanCurrents();
-    this.buildEcologyRoutes();
+    this.buildBirdMigration();
+    this.buildSubseaAndShipping();
+    this.buildPopulationPillars();
+    this.buildCountryGdpPillars();
+    this.buildMineralPoints();
+    this.buildAgriFisheryPoints();
+    this.buildCivilizationSilkRoad();
+    this.buildIndustryPoints();
+    this.buildTourismArcs();
+    this.buildChunyunArcs();
+    this.buildTransportNetwork();
+    this.buildCommonwealthLayer();
+    this.buildPrecipContoursLayer();
     this.buildProbePin();
     this.buildMoon();
 
@@ -240,10 +336,15 @@ export class EarthScene {
       this.pointerDownY = e.clientY;
       canvas.setPointerCapture(e.pointerId);
       canvas.style.cursor = 'grabbing';
+      this.hideFlightTooltip();
     });
 
     canvas.addEventListener('pointermove', (e) => {
-      if (!this.isDragging || !this.isInteractive()) return;
+      if (!this.isInteractive()) return;
+      if (!this.isDragging) {
+        this.handleFlightHover(e.clientX, e.clientY);
+        return;
+      }
       const dx = e.clientX - this.lastPointerX;
       const dy = e.clientY - this.lastPointerY;
       this.lastPointerX = e.clientX;
@@ -255,6 +356,10 @@ export class EarthScene {
       this.currentRotX = Math.max(-1.35, Math.min(1.35, this.currentRotX + dy * 0.0046 * zoomFactor));
       this.earthGroup.rotation.y = this.currentRotY;
       this.earthGroup.rotation.x = this.currentRotX;
+    });
+
+    canvas.addEventListener('pointerleave', () => {
+      this.hideFlightTooltip();
     });
 
     const endDrag = (e: PointerEvent) => {
@@ -298,6 +403,16 @@ export class EarthScene {
       this.earthGroup.rotation.x = this.currentRotX;
       this.earthGroup.rotation.y = this.currentRotY;
       this.targetCamZ = this.defaultCamZ;
+    });
+
+    // Right-click in foreground mode pops up the exact same native settings menu as the system tray
+    window.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      if (!this.isInteractive()) return;
+      const wv = (window as unknown as { chrome?: { webview?: { postMessage: (msg: string) => void } } }).chrome?.webview;
+      if (wv) {
+        wv.postMessage('contextmenu');
+      }
     });
   }
 
@@ -1172,6 +1287,35 @@ export class EarthScene {
     this.tiangongPulseRing = new THREE.Mesh(tgRingGeo, tgRingMat);
     this.issGroup.add(this.tiangongPulseRing);
 
+    // Famous Earth-orbiting Space Telescopes & Science Spacecraft (Hubble, Fermi, DAMPE, HXMT, Terra, Landsat 9)
+    for (const meta of FAMOUS_SPACECRAFT) {
+      const orbitMat2 = new THREE.LineBasicMaterial({
+        color: meta.colorHex,
+        transparent: true,
+        opacity: meta.noradId === 20580 ? 0.52 : 0.32,
+        depthWrite: false
+      });
+      const orbit = new THREE.Line(new THREE.BufferGeometry(), orbitMat2);
+      const marker = new THREE.Mesh(
+        new THREE.SphereGeometry(meta.noradId === 20580 ? 0.012 : 0.0095, 10, 10),
+        new THREE.MeshBasicMaterial({ color: meta.colorHex })
+      );
+      const ring = new THREE.Mesh(
+        new THREE.RingGeometry(0.015, 0.021, 20),
+        new THREE.MeshBasicMaterial({
+          color: meta.colorHex,
+          side: THREE.DoubleSide,
+          transparent: true,
+          opacity: 0.72,
+          depthWrite: false
+        })
+      );
+      this.issGroup.add(orbit);
+      this.issGroup.add(marker);
+      this.issGroup.add(ring);
+      this.famousCraftNodes.set(meta.noradId, { orbit, marker, ring });
+    }
+
     this.earthGroup.add(this.issGroup);
   }
 
@@ -1199,6 +1343,23 @@ export class EarthScene {
     const pts = state.track.map(([lat, lon]) => latLonToVec3(lat, lon, r));
     this.tiangongOrbitLine.geometry.dispose();
     this.tiangongOrbitLine.geometry = new THREE.BufferGeometry().setFromPoints(pts);
+  }
+
+  public updateFamousSpacecraft(list: TrackedSpacecraftState[]): void {
+    this.famousCraftStates = list;
+    for (const item of list) {
+      const node = this.famousCraftNodes.get(item.meta.noradId);
+      if (!node) continue;
+      const r = EARTH_RADIUS * item.meta.orbitRadius;
+      const pos = latLonToVec3(item.state.lat, item.state.lon, r);
+      node.marker.position.copy(pos);
+      node.ring.position.copy(pos);
+      node.ring.lookAt(pos.clone().multiplyScalar(2));
+
+      const pts = item.state.track.map(([lat, lon]) => latLonToVec3(lat, lon, r));
+      node.orbit.geometry.dispose();
+      node.orbit.geometry = new THREE.BufferGeometry().setFromPoints(pts);
+    }
   }
 
   public updateFlights(snapshot: FlightSnapshot): void {
@@ -1283,19 +1444,21 @@ export class EarthScene {
     this.subseaNetwork = data;
 
     if (this.subseaCablesMesh) {
-      this.routesGroup.remove(this.subseaCablesMesh);
+      this.subseaShippingGroup.remove(this.subseaCablesMesh);
       this.subseaCablesMesh.geometry.dispose();
     }
     if (this.subseaNodesMesh) {
-      this.routesGroup.remove(this.subseaNodesMesh);
+      this.subseaShippingGroup.remove(this.subseaNodesMesh);
       this.subseaNodesMesh.geometry.dispose();
     }
 
-    const rCable = EARTH_RADIUS * 1.0045;
+    const rCable = EARTH_RADIUS * 1.0055;
     const cablePositions: number[] = [];
     const cableColors: number[] = [];
     const vA = new THREE.Vector3();
     const vB = new THREE.Vector3();
+    const vPrev = new THREE.Vector3();
+    const vCurr = new THREE.Vector3();
     const col = new THREE.Color();
 
     for (const cable of data.cables) {
@@ -1311,11 +1474,22 @@ export class EarthScene {
         for (let i = 0; i < line.length - 1; i++) {
           const [lon0, lat0] = line[i];
           const [lon1, lat1] = line[i + 1];
-          if (Math.abs(lon1 - lon0) > 120) continue; // skip antimeridian wrap jump
-          latLonToVec3(lat0, lon0, rCable, vA);
-          latLonToVec3(lat1, lon1, rCable, vB);
-          cablePositions.push(vA.x, vA.y, vA.z, vB.x, vB.y, vB.z);
-          cableColors.push(col.r, col.g, col.b, col.r, col.g, col.b);
+          latLonToVec3(lat0, lon0, 1.0, vA);
+          latLonToVec3(lat1, lon1, 1.0, vB);
+
+          // Subdivide long ocean spans along the spherical surface (~every 3°)
+          // so trans-Pacific cables hug the globe instead of dipping inside the sphere
+          const angle = vA.angleTo(vB);
+          const steps = Math.max(1, Math.min(48, Math.ceil(angle / 0.052)));
+          vPrev.copy(vA).multiplyScalar(rCable);
+
+          for (let s = 1; s <= steps; s++) {
+            const t = s / steps;
+            vCurr.copy(vA).lerp(vB, t).normalize().multiplyScalar(rCable);
+            cablePositions.push(vPrev.x, vPrev.y, vPrev.z, vCurr.x, vCurr.y, vCurr.z);
+            cableColors.push(col.r, col.g, col.b, col.r, col.g, col.b);
+            vPrev.copy(vCurr);
+          }
         }
       }
     }
@@ -1330,7 +1504,7 @@ export class EarthScene {
       depthWrite: false
     });
     this.subseaCablesMesh = new THREE.LineSegments(cableGeo, cableMat);
-    this.routesGroup.add(this.subseaCablesMesh);
+    this.subseaShippingGroup.add(this.subseaCablesMesh);
 
     // 1,930 real landing station / network nodes
     const rNode = EARTH_RADIUS * 1.006;
@@ -1353,7 +1527,7 @@ export class EarthScene {
       depthWrite: false
     });
     this.subseaNodesMesh = new THREE.Points(nodeGeo, nodeMat);
-    this.routesGroup.add(this.subseaNodesMesh);
+    this.subseaShippingGroup.add(this.subseaNodesMesh);
   }
 
   private buildGeologyPlates(): void {
@@ -1375,118 +1549,671 @@ export class EarthScene {
   }
 
   private buildOceanCurrents(): void {
-    const r = EARTH_RADIUS * 1.005;
-    const warmMat = new THREE.LineBasicMaterial({
-      color: 0xfb7185,
+    const r = EARTH_RADIUS * 1.0052;
+    const warmBaseMat = new THREE.LineBasicMaterial({
+      color: 0xf43f5e,
       transparent: true,
-      opacity: 0.72,
+      opacity: 0.42,
       depthWrite: false
     });
-    const coldMat = new THREE.LineBasicMaterial({
-      color: 0x22d3ee,
+    const coldBaseMat = new THREE.LineBasicMaterial({
+      color: 0x06b6d4,
       transparent: true,
-      opacity: 0.72,
+      opacity: 0.42,
       depthWrite: false
     });
 
     for (const cur of OCEAN_CURRENTS) {
       const pts = cur.coords.map(([lat, lon]) => latLonToVec3(lat, lon, r));
       const curve = new THREE.CatmullRomCurve3(pts);
-      const smooth = curve.getPoints(pts.length * 8).map((p) => p.normalize().multiplyScalar(r));
+      const smooth = curve.getPoints(pts.length * 10).map((p) => p.normalize().multiplyScalar(r));
       this.oceanCurrentsGroup.add(
-        new THREE.Line(new THREE.BufferGeometry().setFromPoints(smooth), cur.type === 'warm' ? warmMat : coldMat)
+        new THREE.Line(new THREE.BufferGeometry().setFromPoints(smooth), cur.type === 'warm' ? warmBaseMat : coldBaseMat)
       );
-      this.currentFlowSplines.push({ curve, isWarm: cur.type === 'warm' });
+      this.currentFlowSplines.push({ curve, isWarm: cur.type === 'warm', name: cur.name });
     }
 
-    // Animated flowing current beads (6 beads per current)
-    const count = this.currentFlowSplines.length * 6;
-    const pos = new Float32Array(count * 3);
-    const col = new Float32Array(count * 3);
-    for (let i = 0; i < this.currentFlowSplines.length; i++) {
-      const isWarm = this.currentFlowSplines[i].isWarm;
-      for (let b = 0; b < 6; b++) {
-        const idx = (i * 6 + b) * 3;
-        col[idx] = isWarm ? 1.0 : 0.35;
-        col[idx + 1] = isWarm ? 0.55 : 0.92;
-        col[idx + 2] = isWarm ? 0.45 : 1.0;
-      }
-    }
-    const dotGeo = new THREE.BufferGeometry();
-    dotGeo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-    dotGeo.setAttribute('color', new THREE.BufferAttribute(col, 3));
-    this.currentFlowDots = new THREE.Points(
-      dotGeo,
-      new THREE.PointsMaterial({
-        size: 0.024,
+    // Animated flowing comet-ribbons along each ocean current (8 streaks × 6 segments per current)
+    const streaksPerCurrent = 8;
+    const segsPerStreak = 6;
+    const totalSegs = this.currentFlowSplines.length * streaksPerCurrent * segsPerStreak;
+    const pos = new Float32Array(totalSegs * 2 * 3);
+    const col = new Float32Array(totalSegs * 2 * 3);
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+
+    this.currentFlowRibbons = new THREE.LineSegments(
+      geo,
+      new THREE.LineBasicMaterial({
         vertexColors: true,
         transparent: true,
-        opacity: 0.95,
+        opacity: 0.96,
         blending: THREE.AdditiveBlending,
         depthWrite: false
       })
     );
-    this.oceanCurrentsGroup.add(this.currentFlowDots);
+    this.oceanCurrentsGroup.add(this.currentFlowRibbons);
     this.oceanCurrentsGroup.visible = false;
     this.earthGroup.add(this.oceanCurrentsGroup);
   }
 
-  private buildEcologyRoutes(): void {
-    const flywayMat = new THREE.LineBasicMaterial({
+  private buildBirdMigration(): void {
+    const birdMat = new THREE.LineBasicMaterial({
       color: 0x34d399,
       transparent: true,
       opacity: 0.78,
       depthWrite: false
     });
+    const insectMat = new THREE.LineBasicMaterial({
+      color: 0xfb923c,
+      transparent: true,
+      opacity: 0.82,
+      depthWrite: false
+    });
+    const mammalMat = new THREE.LineBasicMaterial({
+      color: 0xfacc15,
+      transparent: true,
+      opacity: 0.86,
+      depthWrite: false
+    });
+    const marineMat = new THREE.LineBasicMaterial({
+      color: 0x38bdf8,
+      transparent: true,
+      opacity: 0.82,
+      depthWrite: false
+    });
+
+    const r = EARTH_RADIUS * 1.011;
+    const dotColors: number[] = [];
+    for (const fw of BIRD_FLYWAYS) {
+      const pts = fw.coords.map(([lat, lon]) => latLonToVec3(lat, lon, r));
+      const curve = new THREE.CatmullRomCurve3(pts);
+      const smooth = curve.getPoints(pts.length * 10).map((p) => p.normalize().multiplyScalar(r));
+      const mat =
+        fw.kind === 'insect'
+          ? insectMat
+          : fw.kind === 'mammal'
+            ? mammalMat
+            : fw.kind === 'marine'
+              ? marineMat
+              : birdMat;
+      this.birdMigrationGroup.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(smooth), mat));
+      this.flywaySplines.push(curve);
+
+      const cr = fw.kind === 'insect' ? 1.0 : fw.kind === 'mammal' ? 1.0 : fw.kind === 'marine' ? 0.4 : 0.45;
+      const cg = fw.kind === 'insect' ? 0.65 : fw.kind === 'mammal' ? 0.9 : fw.kind === 'marine' ? 0.86 : 1.0;
+      const cb = fw.kind === 'insect' ? 0.3 : fw.kind === 'mammal' ? 0.3 : fw.kind === 'marine' ? 1.0 : 0.72;
+      for (let b = 0; b < 7; b++) {
+        dotColors.push(cr, cg, cb);
+      }
+    }
+
+    // Animated migrating dots colored by animal realm (Birds=Green, Insects=Orange, Mammals=Gold, Marine=Cyan)
+    const flockCount = this.flywaySplines.length * 7;
+    const pos = new Float32Array(flockCount * 3);
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    geo.setAttribute('color', new THREE.Float32BufferAttribute(dotColors, 3));
+    this.flywayDots = new THREE.Points(
+      geo,
+      new THREE.PointsMaterial({
+        size: 0.023,
+        vertexColors: true,
+        transparent: true,
+        opacity: 0.96,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false
+      })
+    );
+    this.birdMigrationGroup.add(this.flywayDots);
+    this.birdMigrationGroup.visible = false;
+    this.earthGroup.add(this.birdMigrationGroup);
+  }
+
+  private buildSubseaAndShipping(): void {
     const shipMat = new THREE.LineBasicMaterial({
       color: 0xf59e0b,
       transparent: true,
       opacity: 0.68,
       depthWrite: false
     });
-    const cableMat = new THREE.LineBasicMaterial({
-      color: 0xa78bfa,
+
+    const r = EARTH_RADIUS * 1.005;
+    for (const route of ECOLOGY_ROUTES) {
+      const pts = route.coords.map(([lat, lon]) => latLonToVec3(lat, lon, r));
+      const curve = new THREE.CatmullRomCurve3(pts);
+      const smooth = curve.getPoints(pts.length * 10).map((p) => p.normalize().multiplyScalar(r));
+      this.subseaShippingGroup.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(smooth), shipMat));
+    }
+
+    this.subseaShippingGroup.visible = false;
+    this.earthGroup.add(this.subseaShippingGroup);
+  }
+
+  /**
+   * Builds 3D luminous vertical population pillars rising radially from major global population clusters.
+   */
+  private buildPopulationPillars(): void {
+    const up = new THREE.Vector3(0, 1, 0);
+    for (const c of POPULATION_CLUSTERS) {
+      // Logarithmic pillar height so 15M..450M all look balanced and dramatic
+      const h = 0.03 + Math.min(0.26, Math.sqrt(c.popM) * 0.0115);
+      const radius = 0.008 + Math.min(0.012, c.popM / 18000);
+      const geo = new THREE.CylinderGeometry(radius * 0.55, radius, h, 8);
+      const color = c.popM >= 100 ? 0xf43f5e : c.popM >= 50 ? 0xfb923c : 0xfacc15;
+      const mat = new THREE.MeshBasicMaterial({
+        color,
+        transparent: true,
+        opacity: 0.86
+      });
+      const mesh = new THREE.Mesh(geo, mat);
+      const dir = latLonToVec3(c.lat, c.lon, 1.0).normalize();
+      mesh.position.copy(dir).multiplyScalar(EARTH_RADIUS + h * 0.5);
+      mesh.quaternion.setFromUnitVectors(up, dir);
+      this.populationGroup.add(mesh);
+    }
+    this.populationGroup.visible = false;
+    this.earthGroup.add(this.populationGroup);
+  }
+
+  /**
+   * Builds 3D proportional GDP pillars rising radially from top 50+ world economies.
+   */
+  private buildCountryGdpPillars(): void {
+    const up = new THREE.Vector3(0, 1, 0);
+    for (const g of COUNTRY_GDPS) {
+      // Proportional height scaled smoothly with cube-root/sqrt blend so US/China tower while $0.3T+ stay visible
+      const h = 0.025 + Math.min(0.32, Math.pow(g.gdpT, 0.58) * 0.044);
+      const radius = g.gdpT >= 10 ? 0.016 : g.gdpT >= 3 ? 0.012 : 0.0085;
+      const geo = new THREE.CylinderGeometry(radius * 0.75, radius, h, 10);
+      const color =
+        g.gdpT >= 10
+          ? 0xfbbf24 // >$10T Gold
+          : g.gdpT >= 3
+            ? 0xf97316 // $3T-$10T Warm Orange
+            : g.gdpT >= 1
+              ? 0x22d3ee // $1T-$3T Bright Cyan
+              : 0x60a5fa; // <$1T Soft Blue
+      const mat = new THREE.MeshBasicMaterial({
+        color,
+        transparent: true,
+        opacity: 0.9
+      });
+      const mesh = new THREE.Mesh(geo, mat);
+      const dir = latLonToVec3(g.lat, g.lon, 1.0).normalize();
+      mesh.position.copy(dir).multiplyScalar(EARTH_RADIUS + h * 0.5);
+      mesh.quaternion.setFromUnitVectors(up, dir);
+      this.countryGdpGroup.add(mesh);
+    }
+    this.countryGdpGroup.visible = false;
+    this.earthGroup.add(this.countryGdpGroup);
+  }
+
+  private buildMineralPoints(): void {
+    const pos = new Float32Array(MINERAL_DEPOSITS.length * 3);
+    const col = new Float32Array(MINERAL_DEPOSITS.length * 3);
+    const tmp = new THREE.Vector3();
+    const r = EARTH_RADIUS * 1.007;
+
+    for (let i = 0; i < MINERAL_DEPOSITS.length; i++) {
+      const m = MINERAL_DEPOSITS[i];
+      latLonToVec3(m.lat, m.lon, r, tmp);
+      pos[i * 3] = tmp.x;
+      pos[i * 3 + 1] = tmp.y;
+      pos[i * 3 + 2] = tmp.z;
+
+      if (m.category === 'energy') {
+        col[i * 3] = 0.98; col[i * 3 + 1] = 0.55; col[i * 3 + 2] = 0.15;
+      } else if (m.category === 'rareEarth') {
+        col[i * 3] = 0.78; col[i * 3 + 1] = 0.45; col[i * 3 + 2] = 1.0;
+      } else if (m.category === 'precious') {
+        col[i * 3] = 1.0; col[i * 3 + 1] = 0.86; col[i * 3 + 2] = 0.22;
+      } else if (m.category === 'metal') {
+        col[i * 3] = 0.22; col[i * 3 + 1] = 0.84; col[i * 3 + 2] = 0.98;
+      } else {
+        col[i * 3] = 0.88; col[i * 3 + 1] = 0.95; col[i * 3 + 2] = 1.0;
+      }
+    }
+
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+    this.mineralPoints = new THREE.Points(
+      geo,
+      new THREE.PointsMaterial({
+        size: 0.026,
+        vertexColors: true,
+        transparent: true,
+        opacity: 0.95,
+        sizeAttenuation: true,
+        depthWrite: false
+      })
+    );
+    this.mineralPoints.visible = false;
+    this.earthGroup.add(this.mineralPoints);
+  }
+
+  private buildAgriFisheryPoints(): void {
+    const pos = new Float32Array(AGRI_FISHERY_ITEMS.length * 3);
+    const col = new Float32Array(AGRI_FISHERY_ITEMS.length * 3);
+    const tmp = new THREE.Vector3();
+    const r = EARTH_RADIUS * 1.007;
+
+    for (let i = 0; i < AGRI_FISHERY_ITEMS.length; i++) {
+      const item = AGRI_FISHERY_ITEMS[i];
+      latLonToVec3(item.lat, item.lon, r, tmp);
+      pos[i * 3] = tmp.x;
+      pos[i * 3 + 1] = tmp.y;
+      pos[i * 3 + 2] = tmp.z;
+
+      if (item.category === 'crop') {
+        col[i * 3] = 0.96; col[i * 3 + 1] = 0.80; col[i * 3 + 2] = 0.24;
+      } else if (item.category === 'fruit') {
+        col[i * 3] = 0.98; col[i * 3 + 1] = 0.48; col[i * 3 + 2] = 0.56;
+      } else {
+        col[i * 3] = 0.20; col[i * 3 + 1] = 0.86; col[i * 3 + 2] = 0.96;
+      }
+    }
+
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+    this.agriFisheryPoints = new THREE.Points(
+      geo,
+      new THREE.PointsMaterial({
+        size: 0.025,
+        vertexColors: true,
+        transparent: true,
+        opacity: 0.94,
+        sizeAttenuation: true,
+        depthWrite: false
+      })
+    );
+    this.agriFisheryPoints.visible = false;
+    this.earthGroup.add(this.agriFisheryPoints);
+  }
+
+  private buildCivilizationSilkRoad(): void {
+    const r = EARTH_RADIUS * 1.0055;
+    const roadMat = new THREE.LineBasicMaterial({
+      color: 0xfbbf24,
+      transparent: true,
+      opacity: 0.72,
+      depthWrite: false
+    });
+    for (const path of SILK_ROAD_PATHS) {
+      const pts = path.map(([lat, lon]) => latLonToVec3(lat, lon, r));
+      const curve = new THREE.CatmullRomCurve3(pts);
+      const smooth = curve.getPoints(pts.length * 8).map((p) => p.normalize().multiplyScalar(r));
+      this.civilizationGroup.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(smooth), roadMat));
+    }
+    this.civilizationGroup.visible = false;
+    this.earthGroup.add(this.civilizationGroup);
+  }
+
+  private buildIndustryPoints(): void {
+    const pos = new Float32Array(INDUSTRY_HUBS.length * 3);
+    const col = new Float32Array(INDUSTRY_HUBS.length * 3);
+    const tmp = new THREE.Vector3();
+    const c = new THREE.Color();
+    const r = EARTH_RADIUS * 1.0075;
+
+    for (let i = 0; i < INDUSTRY_HUBS.length; i++) {
+      const hub = INDUSTRY_HUBS[i];
+      latLonToVec3(hub.lat, hub.lon, r, tmp);
+      pos[i * 3] = tmp.x;
+      pos[i * 3 + 1] = tmp.y;
+      pos[i * 3 + 2] = tmp.z;
+      c.set(hub.color);
+      col[i * 3] = c.r;
+      col[i * 3 + 1] = c.g;
+      col[i * 3 + 2] = c.b;
+    }
+
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+    this.industryPoints = new THREE.Points(
+      geo,
+      new THREE.PointsMaterial({
+        size: 0.028,
+        vertexColors: true,
+        transparent: true,
+        opacity: 0.96,
+        sizeAttenuation: true,
+        depthWrite: false
+      })
+    );
+    this.industryPoints.visible = false;
+    this.earthGroup.add(this.industryPoints);
+  }
+
+  private buildTourismArcs(): void {
+    const arcMat = new THREE.LineBasicMaterial({
+      color: 0xf472b6,
       transparent: true,
       opacity: 0.68,
       depthWrite: false
     });
 
-    for (const route of ECOLOGY_ROUTES) {
-      const r =
-        route.kind === 'flyway'
-          ? EARTH_RADIUS * 1.011
-          : route.kind === 'shipping'
-            ? EARTH_RADIUS * 1.005
-            : EARTH_RADIUS * 1.004;
-      const pts = route.coords.map(([lat, lon]) => latLonToVec3(lat, lon, r));
-      const curve = new THREE.CatmullRomCurve3(pts);
-      const smooth = curve.getPoints(pts.length * 8).map((p) => p.normalize().multiplyScalar(r));
-      const mat = route.kind === 'flyway' ? flywayMat : route.kind === 'shipping' ? shipMat : cableMat;
-      this.routesGroup.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(smooth), mat));
-      if (route.kind === 'flyway') {
-        this.flywaySplines.push(curve);
-      }
+    for (const flow of TOURISM_FLOWS) {
+      const start = latLonToVec3(flow.from[0], flow.from[1], EARTH_RADIUS * 1.006);
+      const end = latLonToVec3(flow.to[0], flow.to[1], EARTH_RADIUS * 1.006);
+      const dist = start.distanceTo(end);
+      // Elevate control point cleanly above the globe surface to create graceful 3D tourism flight arcs
+      const mid = start.clone().add(end).multiplyScalar(0.5).normalize();
+      const peakHeight = EARTH_RADIUS + Math.min(0.32, 0.06 + dist * 0.16);
+      mid.multiplyScalar(peakHeight);
+
+      const curve = new THREE.QuadraticBezierCurve3(start, mid, end);
+      const pts = curve.getPoints(36);
+      this.tourismGroup.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), arcMat));
+      this.tourismArcCurves.push({ curve, label: flow.label, primary: flow.primary });
     }
 
-    // Animated migrating bird flock dots along flyways
-    const flockCount = this.flywaySplines.length * 7;
-    const pos = new Float32Array(flockCount * 3);
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-    this.flywayDots = new THREE.Points(
-      geo,
+    // Glowing destination dots + animated rose-gold tourist flow dots gliding from origin to destination
+    const spotPos = new Float32Array(TOURISM_SPOTS.length * 3);
+    const tmp = new THREE.Vector3();
+    for (let i = 0; i < TOURISM_SPOTS.length; i++) {
+      latLonToVec3(TOURISM_SPOTS[i].lat, TOURISM_SPOTS[i].lon, EARTH_RADIUS * 1.008, tmp);
+      spotPos[i * 3] = tmp.x;
+      spotPos[i * 3 + 1] = tmp.y;
+      spotPos[i * 3 + 2] = tmp.z;
+    }
+    const spotGeo = new THREE.BufferGeometry();
+    spotGeo.setAttribute('position', new THREE.BufferAttribute(spotPos, 3));
+    this.tourismGroup.add(
+      new THREE.Points(
+        spotGeo,
+        new THREE.PointsMaterial({
+          color: 0xfda4af,
+          size: 0.026,
+          transparent: true,
+          opacity: 0.96,
+          sizeAttenuation: true,
+          depthWrite: false
+        })
+      )
+    );
+
+    const flowDotCount = this.tourismArcCurves.length * 5;
+    const flowGeo = new THREE.BufferGeometry();
+    flowGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(flowDotCount * 3), 3));
+    this.tourismFlowDots = new THREE.Points(
+      flowGeo,
       new THREE.PointsMaterial({
-        color: 0x6ee7b7,
-        size: 0.022,
+        color: 0xfef08a,
+        size: 0.024,
         transparent: true,
-        opacity: 0.95,
+        opacity: 0.96,
         blending: THREE.AdditiveBlending,
         depthWrite: false
       })
     );
-    this.routesGroup.add(this.flywayDots);
-    this.routesGroup.visible = false;
-    this.earthGroup.add(this.routesGroup);
+    this.tourismGroup.add(this.tourismFlowDots);
+    this.tourismGroup.visible = false;
+    this.earthGroup.add(this.tourismGroup);
+  }
+
+  private buildChunyunArcs(): void {
+    const heavyMat = new THREE.LineBasicMaterial({
+      color: 0xef4444,
+      transparent: true,
+      opacity: 0.85,
+      depthWrite: false
+    });
+    const medMat = new THREE.LineBasicMaterial({
+      color: 0xf97316,
+      transparent: true,
+      opacity: 0.68,
+      depthWrite: false
+    });
+
+    for (const flow of CHUNYUN_FLOWS) {
+      const start = latLonToVec3(flow.from[0], flow.from[1], EARTH_RADIUS * 1.006);
+      const end = latLonToVec3(flow.to[0], flow.to[1], EARTH_RADIUS * 1.006);
+      const dist = start.distanceTo(end);
+      const mid = start.clone().add(end).multiplyScalar(0.5).normalize();
+      const peakHeight = EARTH_RADIUS + Math.min(0.14, 0.025 + dist * 0.18 + flow.weight * 0.008);
+      mid.multiplyScalar(peakHeight);
+
+      const curve = new THREE.QuadraticBezierCurve3(start, mid, end);
+      const pts = curve.getPoints(28);
+      this.chunyunGroup.add(
+        new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), flow.weight >= 3 ? heavyMat : medMat)
+      );
+      this.chunyunArcCurves.push({ curve, weight: flow.weight });
+    }
+
+    // Glowing red-gold flowing particles along all 31 Chunyun corridors
+    const dotsPerArc = 6;
+    const totalDots = this.chunyunArcCurves.length * dotsPerArc;
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(totalDots * 3), 3));
+    this.chunyunFlowDots = new THREE.Points(
+      geo,
+      new THREE.PointsMaterial({
+        color: 0xfde047,
+        size: 0.022,
+        transparent: true,
+        opacity: 0.96,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false
+      })
+    );
+    this.chunyunGroup.add(this.chunyunFlowDots);
+    this.chunyunGroup.visible = false;
+    this.earthGroup.add(this.chunyunGroup);
+  }
+
+  private buildTransportNetwork(): void {
+    const railRadius = EARTH_RADIUS * 1.0068;
+    const hwyRadius = EARTH_RADIUS * 1.0062;
+
+    const railPrimaryMat = new THREE.LineBasicMaterial({
+      color: 0xfbbf24,
+      transparent: true,
+      opacity: 0.92,
+      depthWrite: false
+    });
+    const railSecMat = new THREE.LineBasicMaterial({
+      color: 0xf59e0b,
+      transparent: true,
+      opacity: 0.72,
+      depthWrite: false
+    });
+    const hwyPrimaryMat = new THREE.LineBasicMaterial({
+      color: 0x38bdf8,
+      transparent: true,
+      opacity: 0.86,
+      depthWrite: false
+    });
+    const hwySecMat = new THREE.LineBasicMaterial({
+      color: 0x22d3ee,
+      transparent: true,
+      opacity: 0.62,
+      depthWrite: false
+    });
+
+    const addSphericalCorridor = (
+      points: Array<[number, number]>,
+      radius: number,
+      mat: THREE.LineBasicMaterial
+    ) => {
+      if (points.length < 2) return;
+      const dense: THREE.Vector3[] = [];
+      for (let i = 0; i < points.length - 1; i++) {
+        const a = latLonToVec3(points[i][0], points[i][1], radius);
+        const b = latLonToVec3(points[i + 1][0], points[i + 1][1], radius);
+        const chord = a.distanceTo(b);
+        const steps = Math.max(2, Math.ceil(chord / 0.04));
+        for (let s = 0; s < steps; s++) {
+          const t = s / steps;
+          dense.push(a.clone().lerp(b, t).normalize().multiplyScalar(radius));
+        }
+      }
+      const last = points[points.length - 1];
+      dense.push(latLonToVec3(last[0], last[1], radius));
+      this.transportGroup.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(dense), mat));
+    };
+
+    for (const rail of WORLD_RAILWAYS) {
+      addSphericalCorridor(rail.points, railRadius, rail.primary ? railPrimaryMat : railSecMat);
+    }
+    for (const hwy of WORLD_HIGHWAYS) {
+      addSphericalCorridor(hwy.points, hwyRadius, hwy.primary ? hwyPrimaryMat : hwySecMat);
+    }
+
+    // 3D Hub City Nodes
+    const hubPos = new Float32Array(TRANSPORT_HUBS.length * 3);
+    const hubCol = new Float32Array(TRANSPORT_HUBS.length * 3);
+    const tmp = new THREE.Vector3();
+    for (let i = 0; i < TRANSPORT_HUBS.length; i++) {
+      const h = TRANSPORT_HUBS[i];
+      latLonToVec3(h.lat, h.lon, EARTH_RADIUS * 1.0085, tmp);
+      hubPos[i * 3] = tmp.x;
+      hubPos[i * 3 + 1] = tmp.y;
+      hubPos[i * 3 + 2] = tmp.z;
+      if (h.kind === 'highway') {
+        hubCol[i * 3] = 0.22; hubCol[i * 3 + 1] = 0.84; hubCol[i * 3 + 2] = 1.0;
+      } else {
+        hubCol[i * 3] = 1.0; hubCol[i * 3 + 1] = 0.88; hubCol[i * 3 + 2] = 0.28;
+      }
+    }
+    const hubGeo = new THREE.BufferGeometry();
+    hubGeo.setAttribute('position', new THREE.BufferAttribute(hubPos, 3));
+    hubGeo.setAttribute('color', new THREE.BufferAttribute(hubCol, 3));
+    this.transportGroup.add(
+      new THREE.Points(
+        hubGeo,
+        new THREE.PointsMaterial({
+          size: 0.028,
+          vertexColors: true,
+          transparent: true,
+          opacity: 0.96,
+          sizeAttenuation: true,
+          depthWrite: false
+        })
+      )
+    );
+
+    this.transportGroup.visible = false;
+    this.earthGroup.add(this.transportGroup);
+  }
+
+  private buildCommonwealthLayer(): void {
+    const london = latLonToVec3(51.51, -0.13, EARTH_RADIUS * 1.008);
+    const realmArcMat = new THREE.LineBasicMaterial({
+      color: 0xfacc15,
+      transparent: true,
+      opacity: 0.45,
+      depthWrite: false
+    });
+    const terrArcMat = new THREE.LineBasicMaterial({
+      color: 0xfb7185,
+      transparent: true,
+      opacity: 0.38,
+      depthWrite: false
+    });
+
+    const pos = new Float32Array(COMMONWEALTH_NODES.length * 3);
+    const col = new Float32Array(COMMONWEALTH_NODES.length * 3);
+    const tmp = new THREE.Vector3();
+
+    for (let i = 0; i < COMMONWEALTH_NODES.length; i++) {
+      const node = COMMONWEALTH_NODES[i];
+      latLonToVec3(node.lat, node.lon, EARTH_RADIUS * 1.0085, tmp);
+      pos[i * 3] = tmp.x;
+      pos[i * 3 + 1] = tmp.y;
+      pos[i * 3 + 2] = tmp.z;
+
+      if (node.kind === 'uk' || node.kind === 'realm') {
+        col[i * 3] = 0.98; col[i * 3 + 1] = 0.80; col[i * 3 + 2] = 0.08;
+      } else if (node.kind === 'territory') {
+        col[i * 3] = 0.98; col[i * 3 + 1] = 0.44; col[i * 3 + 2] = 0.52;
+      } else {
+        col[i * 3] = 0.38; col[i * 3 + 1] = 0.65; col[i * 3 + 2] = 0.98;
+      }
+
+      if (node.kind === 'realm' || node.kind === 'territory') {
+        const end = tmp.clone();
+        const dist = london.distanceTo(end);
+        const mid = london.clone().add(end);
+        if (mid.lengthSq() < 0.001) {
+          mid.set(0, 1, 0);
+        } else {
+          mid.normalize();
+        }
+        mid.multiplyScalar(EARTH_RADIUS + Math.min(0.42, 0.06 + dist * 0.22));
+        const curve = new THREE.QuadraticBezierCurve3(london, mid, end);
+        const pts = curve.getPoints(36);
+        this.commonwealthGroup.add(
+          new THREE.Line(
+            new THREE.BufferGeometry().setFromPoints(pts),
+            node.kind === 'realm' ? realmArcMat : terrArcMat
+          )
+        );
+      }
+    }
+
+    const ptGeo = new THREE.BufferGeometry();
+    ptGeo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    ptGeo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+    this.commonwealthGroup.add(
+      new THREE.Points(
+        ptGeo,
+        new THREE.PointsMaterial({
+          size: 0.028,
+          vertexColors: true,
+          transparent: true,
+          opacity: 0.96,
+          sizeAttenuation: true,
+          depthWrite: false
+        })
+      )
+    );
+
+    this.commonwealthGroup.visible = false;
+    this.earthGroup.add(this.commonwealthGroup);
+  }
+
+  private buildPrecipContoursLayer(): void {
+    this.precipIsohyets = buildPrecipitationIsohyets();
+    const r = EARTH_RADIUS * 1.0072;
+    const v0 = new THREE.Vector3();
+    const v1 = new THREE.Vector3();
+
+    for (const batch of this.precipIsohyets) {
+      const segs = batch.segments;
+      const segCount = segs.length / 4;
+      if (segCount === 0) continue;
+
+      const positions = new Float32Array(segCount * 6);
+      for (let i = 0; i < segCount; i++) {
+        latLonToVec3(segs[i * 4], segs[i * 4 + 1], r, v0);
+        latLonToVec3(segs[i * 4 + 2], segs[i * 4 + 3], r, v1);
+        positions[i * 6] = v0.x;
+        positions[i * 6 + 1] = v0.y;
+        positions[i * 6 + 2] = v0.z;
+        positions[i * 6 + 3] = v1.x;
+        positions[i * 6 + 4] = v1.y;
+        positions[i * 6 + 5] = v1.z;
+      }
+
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+      const mat = new THREE.LineBasicMaterial({
+        color: batch.level.colorHex,
+        transparent: true,
+        opacity: batch.level.opacity,
+        depthWrite: false
+      });
+      this.precipContoursGroup.add(new THREE.LineSegments(geo, mat));
+    }
+
+    this.precipContoursGroup.visible = false;
+    this.earthGroup.add(this.precipContoursGroup);
   }
 
   private buildProbePin(): void {
@@ -1660,10 +2387,25 @@ export class EarthScene {
     this.satellitePoints.visible = config.layers.satellites;
     this.geologyGroup.visible = config.layers.geology;
     this.oceanCurrentsGroup.visible = config.layers.oceanCurrents;
-    this.routesGroup.visible = config.layers.migrationAndRoutes;
+    this.birdMigrationGroup.visible = config.layers.birdMigration;
+    this.subseaShippingGroup.visible = config.layers.subseaAndShipping;
+    this.populationGroup.visible = config.layers.population;
+    this.countryGdpGroup.visible = config.layers.countryGdp;
+    this.mineralPoints.visible = config.layers.minerals;
+    this.agriFisheryPoints.visible = config.layers.agricultureAndFishery;
+    this.civilizationGroup.visible = config.layers.civilizations;
+    this.industryPoints.visible = config.layers.industries;
+    this.tourismGroup.visible = config.layers.tourism;
+    this.chunyunGroup.visible = config.layers.chunyun;
+    this.transportGroup.visible = config.layers.transport;
+    this.commonwealthGroup.visible = config.layers.britishCommonwealth;
+    this.precipContoursGroup.visible = config.layers.precipitationContours;
     this.moonGroup.visible = config.layers.moon;
 
     this.renderer.domElement.style.cursor = this.isInteractive() ? 'grab' : 'default';
+    if (!config.layers.flights || !this.isInteractive()) {
+      this.hideFlightTooltip();
+    }
 
     // Reset view when switching timezone, switching back to fixed mode, or returning to wallpaper mode
     if (
@@ -1756,7 +2498,19 @@ export class EarthScene {
       !this.config.layers.geology &&
       !this.config.layers.oceanCurrents &&
       !this.config.layers.airQuality &&
-      !this.config.layers.migrationAndRoutes
+      !this.config.layers.birdMigration &&
+      !this.config.layers.subseaAndShipping &&
+      !this.config.layers.population &&
+      !this.config.layers.wildlife &&
+      !this.config.layers.countryGdp &&
+      !this.config.layers.minerals &&
+      !this.config.layers.agricultureAndFishery &&
+      !this.config.layers.civilizations &&
+      !this.config.layers.humanGroups &&
+      !this.config.layers.religions &&
+      !this.config.layers.industries &&
+      !this.config.layers.tourism &&
+      !this.config.layers.chunyun
     ) {
       return;
     }
@@ -1823,17 +2577,39 @@ export class EarthScene {
       }
     }
 
+    if (this.config.layers.iss && this.famousCraftStates.length > 0) {
+      for (const item of this.famousCraftStates) {
+        const p = projectGeo(item.state.lat, item.state.lon, EARTH_RADIUS * item.meta.orbitRadius);
+        if (!p) continue;
+        ctx.font = '600 10.5px "Microsoft YaHei", "Segoe UI", sans-serif';
+        const label = `🔭 ${item.meta.name}`;
+        const tw = ctx.measureText(label).width;
+        if (!canPlace(p.sx + 8, p.sy - 8, tw + 6, 15)) continue;
+        ctx.save();
+        ctx.globalAlpha = Math.max(0.7, p.alpha * 0.94);
+        ctx.fillStyle = item.meta.cssColor;
+        ctx.shadowColor = 'rgba(0,0,0,0.95)';
+        ctx.shadowBlur = 4;
+        ctx.fillText(label, p.sx + 8, p.sy - 1);
+        ctx.restore();
+      }
+    }
+
     // 1b. Live Commercial Passenger Aircraft (rotated to true screen heading + callsigns when zoomed in)
     if (this.config.layers.flights && this.flightSnapshot.aircraft.length > 0) {
       const showCallsigns = this.camera.position.z < 2.65;
       const rPlane = EARTH_RADIUS * 1.008;
       const list = this.flightSnapshot.aircraft;
-      const planeScale = this.camera.position.z < 2.4 ? 1.15 : 0.85;
+      const planeScale = this.camera.position.z < 2.4 ? 1.0 : 0.68;
+      this.visibleFlights.length = 0;
 
       for (let i = 0; i < list.length; i++) {
         const ac = list[i];
         const p = projectGeo(ac.lat, ac.lon, rPlane);
         if (!p) continue;
+        this.visibleFlights.push({ ac, sx: p.sx, sy: p.sy });
+
+        const isHovered = this.hoveredFlight !== null && this.hoveredFlight.icao24 === ac.icao24;
 
         // Project a short step ahead along the aircraft's true heading to get exact 2D screen angle
         const hdgRad = ac.headingDeg * DEG2RAD;
@@ -1844,36 +2620,44 @@ export class EarthScene {
 
         ctx.save();
         ctx.translate(p.sx, p.sy);
+        if (isHovered) {
+          ctx.strokeStyle = '#38bdf8';
+          ctx.lineWidth = 1.8;
+          ctx.beginPath();
+          ctx.arc(0, 0, 10, 0, Math.PI * 2);
+          ctx.stroke();
+        }
         ctx.rotate(screenAngle);
-        ctx.globalAlpha = Math.min(0.95, p.alpha * 0.92);
+        ctx.globalAlpha = isHovered ? 1.0 : Math.min(0.95, p.alpha * 0.90);
 
         // Subtle short contrail behind aircraft
-        ctx.strokeStyle = 'rgba(254, 240, 138, 0.35)';
-        ctx.lineWidth = 1.0;
+        ctx.strokeStyle = isHovered ? 'rgba(56, 189, 248, 0.7)' : 'rgba(254, 240, 138, 0.30)';
+        ctx.lineWidth = isHovered ? 1.4 : 0.9;
         ctx.beginPath();
         ctx.moveTo(-4 * planeScale, 0);
-        ctx.lineTo(-12 * planeScale, 0);
+        ctx.lineTo(-11 * planeScale, 0);
         ctx.stroke();
 
         // Crisp mini airliner silhouette (nose pointing +X)
-        ctx.fillStyle = '#fde047';
+        const s = isHovered ? planeScale * 1.35 : planeScale;
+        ctx.fillStyle = isHovered ? '#38bdf8' : '#fde047';
         ctx.beginPath();
-        ctx.moveTo(5.2 * planeScale, 0);
-        ctx.lineTo(1.0 * planeScale, -1.1 * planeScale);
-        ctx.lineTo(-1.2 * planeScale, -4.6 * planeScale);
-        ctx.lineTo(-2.4 * planeScale, -4.4 * planeScale);
-        ctx.lineTo(-1.3 * planeScale, -1.0 * planeScale);
-        ctx.lineTo(-4.2 * planeScale, -0.7 * planeScale);
-        ctx.lineTo(-5.2 * planeScale, -2.1 * planeScale);
-        ctx.lineTo(-5.8 * planeScale, -1.9 * planeScale);
-        ctx.lineTo(-5.1 * planeScale, 0);
-        ctx.lineTo(-5.8 * planeScale, 1.9 * planeScale);
-        ctx.lineTo(-5.2 * planeScale, 2.1 * planeScale);
-        ctx.lineTo(-4.2 * planeScale, 0.7 * planeScale);
-        ctx.lineTo(-1.3 * planeScale, 1.0 * planeScale);
-        ctx.lineTo(-2.4 * planeScale, 4.4 * planeScale);
-        ctx.lineTo(-1.2 * planeScale, 4.6 * planeScale);
-        ctx.lineTo(1.0 * planeScale, 1.1 * planeScale);
+        ctx.moveTo(5.2 * s, 0);
+        ctx.lineTo(1.0 * s, -1.1 * s);
+        ctx.lineTo(-1.2 * s, -4.6 * s);
+        ctx.lineTo(-2.4 * s, -4.4 * s);
+        ctx.lineTo(-1.3 * s, -1.0 * s);
+        ctx.lineTo(-4.2 * s, -0.7 * s);
+        ctx.lineTo(-5.2 * s, -2.1 * s);
+        ctx.lineTo(-5.8 * s, -1.9 * s);
+        ctx.lineTo(-5.1 * s, 0);
+        ctx.lineTo(-5.8 * s, 1.9 * s);
+        ctx.lineTo(-5.2 * s, 2.1 * s);
+        ctx.lineTo(-4.2 * s, 0.7 * s);
+        ctx.lineTo(-1.3 * s, 1.0 * s);
+        ctx.lineTo(-2.4 * s, 4.4 * s);
+        ctx.lineTo(-1.2 * s, 4.6 * s);
+        ctx.lineTo(1.0 * s, 1.1 * s);
         ctx.closePath();
         ctx.fill();
         ctx.restore();
@@ -1896,13 +2680,18 @@ export class EarthScene {
       }
     }
 
-    // 1c. Real-time Artificial Satellites labels (BeiDou / Weather / GPS; more shown when zoomed in)
+    // 1c. Real-time Artificial Satellites labels (BeiDou / Weather / GPS / SpaceX Starlink)
     if (this.config.layers.satellites && this.trackedSatellites.length > 0) {
-      const showStarlinkNames = this.camera.position.z < 2.2;
+      const showAllStarlinkNames = this.camera.position.z < 2.4;
+      let starlinkIdx = 0;
       for (let i = 0; i < this.trackedSatellites.length; i++) {
         const s = this.trackedSatellites[i];
         if (!s.valid) continue;
-        if (s.group === 'starlink' && !showStarlinkNames) continue;
+        if (s.group === 'starlink') {
+          starlinkIdx++;
+          // At default view, label every 30th Starlink so the SpaceX Starlink shell is clearly identifiable without clutter
+          if (!showAllStarlinkNames && starlinkIdx % 30 !== 1) continue;
+        }
 
         const r = altitudeKmToGlobeRadius(s.altitudeKm, EARTH_RADIUS);
         const p = projectGeo(s.lat, s.lon, r);
@@ -1954,12 +2743,19 @@ export class EarthScene {
         ctx.arc(p.sx, p.sy, rippleR, 0, Math.PI * 2);
         ctx.stroke();
 
-        if (eq.mag >= 5.3 || this.camera.position.z < 2.8) {
-          ctx.globalAlpha = p.alpha * 0.92;
+        if (eq.mag >= 5.0 || this.camera.position.z < 2.9) {
+          ctx.globalAlpha = p.alpha * 0.94;
           ctx.font = '600 10px "Segoe UI", "Microsoft YaHei", sans-serif';
-          const tag = `M${eq.mag.toFixed(1)}`;
+          // Format earthquake occurrence time in the user's selected timezone
+          const eqDate = new Date(eq.timeMs + this.config.timezoneOffset * 3600 * 1000);
+          const pad2 = (n: number) => String(n).padStart(2, '0');
+          const timeLabel = `${pad2(eqDate.getUTCMonth() + 1)}/${pad2(eqDate.getUTCDate())} ${pad2(eqDate.getUTCHours())}:${pad2(eqDate.getUTCMinutes())}`;
+          const tag =
+            this.camera.position.z < 2.5
+              ? `M${eq.mag.toFixed(1)} ${timeLabel} · ${Math.round(eq.depthKm)}km`
+              : `M${eq.mag.toFixed(1)} ${timeLabel}`;
           const tw = ctx.measureText(tag).width;
-          if (canPlace(p.sx + 6, p.sy - 6, tw + 4, 12)) {
+          if (canPlace(p.sx + 6, p.sy - 6, tw + 6, 13)) {
             ctx.fillStyle = '#fed7aa';
             ctx.shadowColor = 'rgba(0,0,0,0.95)';
             ctx.shadowBlur = 3;
@@ -1999,22 +2795,64 @@ export class EarthScene {
       }
     }
 
-    // 1e. Ocean Current Chinese Names
+    // 1e. Ocean Current Directional Arrowheads & Chinese Names
     if (this.config.layers.oceanCurrents) {
-      for (const cur of OCEAN_CURRENTS) {
-        const mid = cur.coords[Math.floor(cur.coords.length / 2)];
-        const p = projectGeo(mid[0], mid[1], EARTH_RADIUS * 1.006);
-        if (!p) continue;
-        ctx.font = '500 10.5px "Microsoft YaHei", sans-serif';
-        const tw = ctx.measureText(cur.name).width;
-        if (!canPlace(p.sx - tw * 0.5, p.sy - 7, tw + 6, 14)) continue;
-        ctx.save();
-        ctx.globalAlpha = p.alpha * 0.9;
-        ctx.fillStyle = cur.type === 'warm' ? '#fda4af' : '#67e8f9';
-        ctx.shadowColor = 'rgba(0,0,0,0.95)';
-        ctx.shadowBlur = 4;
-        ctx.fillText(cur.name, p.sx - tw * 0.5, p.sy);
-        ctx.restore();
+      const rArrow = EARTH_RADIUS * 1.0065;
+      const tmpA = new THREE.Vector3();
+      const tmpB = new THREE.Vector3();
+
+      for (const cur of this.currentFlowSplines) {
+        // Draw 3 clear directional chevron arrowheads along each current stream
+        for (const tPos of [0.22, 0.5, 0.78]) {
+          cur.curve.getPoint(tPos, tmpA);
+          cur.curve.getPoint(Math.min(0.99, tPos + 0.03), tmpB);
+          tmpA.normalize().multiplyScalar(rArrow);
+          tmpB.normalize().multiplyScalar(rArrow);
+
+          const wA = tmpA.clone().applyMatrix4(this.earthGroup.matrixWorld);
+          const outA = wA.clone().sub(earthCenter).normalize();
+          const facing = outA.dot(viewAxis);
+          if (facing < 0.24) continue;
+
+          const wB = tmpB.clone().applyMatrix4(this.earthGroup.matrixWorld);
+          const ndcA = wA.project(this.camera);
+          const ndcB = wB.project(this.camera);
+          const sxA = (ndcA.x * 0.5 + 0.5) * w;
+          const syA = (-ndcA.y * 0.5 + 0.5) * h;
+          const sxB = (ndcB.x * 0.5 + 0.5) * w;
+          const syB = (-ndcB.y * 0.5 + 0.5) * h;
+          const ang = Math.atan2(syB - syA, sxB - sxA);
+          const alpha = Math.min(1, (facing - 0.24) / 0.28);
+
+          ctx.save();
+          ctx.translate(sxA, syA);
+          ctx.rotate(ang);
+          ctx.globalAlpha = alpha * 0.92;
+          ctx.fillStyle = cur.isWarm ? '#fb7185' : '#22d3ee';
+          ctx.beginPath();
+          ctx.moveTo(5.5, 0);
+          ctx.lineTo(-3.5, -3.5);
+          ctx.lineTo(-1.5, 0);
+          ctx.lineTo(-3.5, 3.5);
+          ctx.closePath();
+          ctx.fill();
+          ctx.restore();
+
+          // Place current Chinese name neatly near the midpoint arrowhead
+          if (tPos === 0.5) {
+            ctx.font = '600 10.5px "Microsoft YaHei", sans-serif';
+            const tw = ctx.measureText(cur.name).width;
+            if (canPlace(sxA + 7, syA - 8, tw + 6, 14)) {
+              ctx.save();
+              ctx.globalAlpha = alpha * 0.94;
+              ctx.fillStyle = cur.isWarm ? '#fecdd3' : '#a5f3fc';
+              ctx.shadowColor = 'rgba(0,0,0,0.95)';
+              ctx.shadowBlur = 4;
+              ctx.fillText(cur.name, sxA + 7, syA);
+              ctx.restore();
+            }
+          }
+        }
       }
     }
 
@@ -2039,8 +2877,44 @@ export class EarthScene {
       }
     }
 
-    // 1g. Subsea Landing Station Network Node labels when zoomed in closely
-    if (this.config.layers.migrationAndRoutes && this.subseaNetwork && this.camera.position.z < 2.55) {
+    // 1g. Global Animal Migrations (Birds, Insects, Land Mammals & Marine) with exact species labels
+    if (this.config.layers.birdMigration) {
+      const showAllRoutes = this.camera.position.z < 3.2;
+      const showSpecies = this.camera.position.z < 3.5;
+      for (const fw of BIRD_FLYWAYS) {
+        if (!fw.primary && !showAllRoutes) continue;
+        const mid = fw.coords[Math.floor(fw.coords.length / 2)];
+        const p = projectGeo(mid[0], mid[1], EARTH_RADIUS * 1.012);
+        if (!p) continue;
+
+        const text = showSpecies ? `${fw.icon} ${fw.name} · ${fw.species}` : `${fw.icon} ${fw.name}`;
+        ctx.font = '600 10.5px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+        const tw = ctx.measureText(text).width;
+        if (!canPlace(p.sx - tw * 0.5, p.sy - 8, tw + 8, 17)) continue;
+
+        const col =
+          fw.kind === 'insect'
+            ? '#fdba74'
+            : fw.kind === 'mammal'
+              ? '#fde047'
+              : fw.kind === 'marine'
+                ? '#7dd3fc'
+                : '#6ee7b7';
+        ctx.save();
+        ctx.globalAlpha = p.alpha * 0.96;
+        ctx.fillStyle = 'rgba(8, 15, 32, 0.72)';
+        ctx.fillRect(p.sx - tw * 0.5 - 4, p.sy - 8, tw + 8, 17);
+        ctx.strokeStyle = col;
+        ctx.lineWidth = 1;
+        ctx.strokeRect(p.sx - tw * 0.5 - 4, p.sy - 8, tw + 8, 17);
+        ctx.fillStyle = col;
+        ctx.fillText(text, p.sx - tw * 0.5, p.sy + 0.5);
+        ctx.restore();
+      }
+    }
+
+    // 1h. Subsea Landing Station Network Node labels when zoomed in closely
+    if (this.config.layers.subseaAndShipping && this.subseaNetwork && this.camera.position.z < 2.55) {
       for (const lp of this.subseaNetwork.landingPoints) {
         const p = projectGeo(lp.lat, lp.lon, EARTH_RADIUS * 1.006);
         if (!p) continue;
@@ -2055,6 +2929,657 @@ export class EarthScene {
         ctx.shadowBlur = 3;
         ctx.fillText(shortName, p.sx + 5, p.sy);
         ctx.restore();
+      }
+    }
+
+    // 1i. Global Population Density Halos & Labels
+    if (this.config.layers.population) {
+      const showTier2 = this.camera.position.z < 3.1;
+      for (const c of POPULATION_CLUSTERS) {
+        const p = projectGeo(c.lat, c.lon, EARTH_RADIUS * 1.015);
+        if (!p) continue;
+        const haloR = Math.min(34, 8 + Math.sqrt(c.popM) * 1.25);
+        const col = c.popM >= 100 ? 'rgba(244, 63, 94, 0.55)' : c.popM >= 50 ? 'rgba(251, 146, 60, 0.48)' : 'rgba(250, 204, 21, 0.42)';
+
+        ctx.save();
+        const grad = ctx.createRadialGradient(p.sx, p.sy, 1, p.sx, p.sy, haloR);
+        grad.addColorStop(0, col);
+        grad.addColorStop(1, 'rgba(0,0,0,0)');
+        ctx.globalAlpha = p.alpha;
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.arc(p.sx, p.sy, haloR, 0, Math.PI * 2);
+        ctx.fill();
+
+        if (c.tier === 1 || showTier2) {
+          const popLabel = c.popM >= 100 ? `${(c.popM / 100).toFixed(1)}亿` : `${c.popM}00万`;
+          const text = `${c.name} ${popLabel}`;
+          ctx.font = '600 10.5px "Microsoft YaHei", sans-serif';
+          const tw = ctx.measureText(text).width;
+          if (canPlace(p.sx + 7, p.sy - 8, tw + 6, 14)) {
+            ctx.globalAlpha = p.alpha * 0.94;
+            ctx.fillStyle = '#fecdd3';
+            ctx.shadowColor = 'rgba(0,0,0,0.95)';
+            ctx.shadowBlur = 4;
+            ctx.fillText(text, p.sx + 7, p.sy - 2);
+          }
+        }
+        ctx.restore();
+      }
+    }
+
+    // 1j. Global Iconic Biodiversity (Mammals, Aquatic/Fish & Plants — sorted by tier, color-coded by category)
+    if (this.config.layers.wildlife) {
+      const maxTier = this.camera.position.z < 2.5 ? 3 : this.camera.position.z < 3.4 ? 2 : 1;
+      const sortedBio = [...WILDLIFE_HABITATS].sort((a, b) => a.tier - b.tier);
+      for (const w of sortedBio) {
+        if (w.tier > maxTier) continue;
+        const p = projectGeo(w.lat, w.lon, EARTH_RADIUS * 1.012);
+        if (!p) continue;
+
+        const label = `${w.icon} ${w.name}`;
+        ctx.font = '600 11px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+        const tw = ctx.measureText(label).width;
+        if (!canPlace(p.sx - 8, p.sy - 8, tw + 8, 16)) continue;
+
+        const borderCol =
+          w.category === 'aquatic'
+            ? 'rgba(56, 189, 248, 0.58)'
+            : w.category === 'plant'
+              ? 'rgba(132, 204, 22, 0.58)'
+              : 'rgba(52, 211, 153, 0.55)';
+        const textCol =
+          w.category === 'aquatic'
+            ? '#e0f2fe'
+            : w.category === 'plant'
+              ? '#ecfccb'
+              : '#ecfdf5';
+
+        ctx.save();
+        ctx.globalAlpha = p.alpha * 0.96;
+        ctx.fillStyle = 'rgba(8, 15, 32, 0.68)';
+        ctx.fillRect(p.sx - 8, p.sy - 9, tw + 8, 18);
+        ctx.strokeStyle = borderCol;
+        ctx.lineWidth = 1;
+        ctx.strokeRect(p.sx - 8, p.sy - 9, tw + 8, 18);
+        ctx.fillStyle = textCol;
+        ctx.fillText(label, p.sx - 4, p.sy);
+        ctx.restore();
+      }
+    }
+
+    // 1k. Global Country GDP Distribution Badges (mounted near top of each 3D GDP pillar)
+    if (this.config.layers.countryGdp) {
+      const maxRank = this.camera.position.z < 2.6 ? 50 : this.camera.position.z < 3.4 ? 28 : 16;
+      for (const g of COUNTRY_GDPS) {
+        if (g.rank > maxRank) continue;
+        const h = 0.025 + Math.min(0.32, Math.pow(g.gdpT, 0.58) * 0.044);
+        const p = projectGeo(g.lat, g.lon, EARTH_RADIUS + h + 0.015);
+        if (!p) continue;
+
+        const gdpStr = g.gdpT >= 1 ? `$${g.gdpT.toFixed(1)}万亿` : `$${Math.round(g.gdpT * 10000)}亿`;
+        const text = `${g.name} ${gdpStr}`;
+        ctx.font = `${g.rank <= 5 ? 700 : 600} ${g.rank <= 5 ? 11.5 : 10.5}px "Microsoft YaHei", "Segoe UI", sans-serif`;
+        const tw = ctx.measureText(text).width;
+        if (!canPlace(p.sx - tw * 0.5, p.sy - 8, tw + 8, 16)) continue;
+
+        const col =
+          g.gdpT >= 10 ? '#fde047' : g.gdpT >= 3 ? '#fdba74' : g.gdpT >= 1 ? '#67e8f9' : '#93c5fd';
+        ctx.save();
+        ctx.globalAlpha = p.alpha * 0.96;
+        ctx.fillStyle = 'rgba(8, 15, 32, 0.72)';
+        ctx.fillRect(p.sx - tw * 0.5 - 4, p.sy - 8, tw + 8, 16);
+        ctx.strokeStyle = col;
+        ctx.lineWidth = 1;
+        ctx.strokeRect(p.sx - tw * 0.5 - 4, p.sy - 8, tw + 8, 16);
+        ctx.fillStyle = col;
+        ctx.fillText(text, p.sx - tw * 0.5, p.sy);
+        ctx.restore();
+      }
+    }
+
+    // 1l. Global Major Minerals & Energy Deposits (Oil/Gas, Rare Earths, Gold, Metals, Non-metals)
+    if (this.config.layers.minerals) {
+      const maxTier = this.camera.position.z < 2.5 ? 3 : this.camera.position.z < 3.4 ? 2 : 1;
+      const sortedMinerals = [...MINERAL_DEPOSITS].sort((a, b) => a.tier - b.tier);
+      for (const m of sortedMinerals) {
+        if (m.tier > maxTier) continue;
+        const p = projectGeo(m.lat, m.lon, EARTH_RADIUS * 1.008);
+        if (!p) continue;
+
+        const label = `${m.icon} ${m.name}`;
+        ctx.font = '600 10.5px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+        const tw = ctx.measureText(label).width;
+        if (!canPlace(p.sx + 6, p.sy - 8, tw + 8, 16)) continue;
+
+        const borderCol =
+          m.category === 'energy'
+            ? 'rgba(251, 146, 60, 0.72)'
+            : m.category === 'rareEarth'
+              ? 'rgba(192, 132, 252, 0.78)'
+              : m.category === 'precious'
+                ? 'rgba(250, 204, 21, 0.78)'
+                : m.category === 'metal'
+                  ? 'rgba(56, 189, 248, 0.72)'
+                  : 'rgba(226, 232, 240, 0.65)';
+        const textCol =
+          m.category === 'energy'
+            ? '#fed7aa'
+            : m.category === 'rareEarth'
+              ? '#e9d5ff'
+              : m.category === 'precious'
+                ? '#fef08a'
+                : m.category === 'metal'
+                  ? '#bae6fd'
+                  : '#f1f5f9';
+
+        ctx.save();
+        ctx.globalAlpha = p.alpha * 0.96;
+        ctx.fillStyle = 'rgba(8, 15, 32, 0.72)';
+        ctx.fillRect(p.sx + 4, p.sy - 8, tw + 8, 17);
+        ctx.strokeStyle = borderCol;
+        ctx.lineWidth = 1;
+        ctx.strokeRect(p.sx + 4, p.sy - 8, tw + 8, 17);
+        ctx.fillStyle = textCol;
+        ctx.fillText(label, p.sx + 8, p.sy + 0.5);
+        ctx.restore();
+      }
+    }
+
+    // 1m. Global Major Crops, Fruits & Fisheries (with Production & Consumption breakdown)
+    if (this.config.layers.agricultureAndFishery) {
+      const maxTier = this.camera.position.z < 2.5 ? 3 : this.camera.position.z < 3.4 ? 2 : 1;
+      const showCons = this.camera.position.z < 2.95;
+      const sortedAgri = [...AGRI_FISHERY_ITEMS].sort((a, b) => a.tier - b.tier);
+      for (const item of sortedAgri) {
+        if (item.tier > maxTier) continue;
+        const p = projectGeo(item.lat, item.lon, EARTH_RADIUS * 1.008);
+        if (!p) continue;
+
+        const label = showCons
+          ? `${item.icon} ${item.name} · ${item.prod}/${item.cons}`
+          : `${item.icon} ${item.name} ${item.prod}`;
+        ctx.font = '600 10.5px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+        const tw = ctx.measureText(label).width;
+        if (!canPlace(p.sx + 6, p.sy - 8, tw + 8, 17)) continue;
+
+        const borderCol =
+          item.category === 'crop'
+            ? 'rgba(250, 204, 21, 0.72)'
+            : item.category === 'fruit'
+              ? 'rgba(251, 113, 133, 0.75)'
+              : 'rgba(34, 211, 238, 0.75)';
+        const textCol =
+          item.category === 'crop'
+            ? '#fef08a'
+            : item.category === 'fruit'
+              ? '#fecdd3'
+              : '#cffafe';
+
+        ctx.save();
+        ctx.globalAlpha = p.alpha * 0.96;
+        ctx.fillStyle = 'rgba(8, 15, 32, 0.74)';
+        ctx.fillRect(p.sx + 4, p.sy - 8, tw + 8, 17);
+        ctx.strokeStyle = borderCol;
+        ctx.lineWidth = 1;
+        ctx.strokeRect(p.sx + 4, p.sy - 8, tw + 8, 17);
+        ctx.fillStyle = textCol;
+        ctx.fillText(label, p.sx + 8, p.sy + 0.5);
+        ctx.restore();
+      }
+    }
+
+    // 1n. World Civilization History (Cradles, Empires & Silk Road)
+    if (this.config.layers.civilizations) {
+      const showTier2 = this.camera.position.z < 3.2;
+      for (const civ of CIVILIZATION_NODES) {
+        if (civ.tier === 2 && !showTier2) continue;
+        const p = projectGeo(civ.lat, civ.lon, EARTH_RADIUS * 1.008);
+        if (!p) continue;
+
+        const label = `${civ.icon} ${civ.name} (${civ.era})`;
+        ctx.font = '600 10.5px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+        const tw = ctx.measureText(label).width;
+        if (!canPlace(p.sx + 6, p.sy - 8, tw + 8, 17)) continue;
+
+        const borderCol =
+          civ.period === 'ancient'
+            ? 'rgba(250, 204, 21, 0.8)'
+            : civ.period === 'classical'
+              ? 'rgba(251, 146, 60, 0.78)'
+              : 'rgba(192, 132, 252, 0.78)';
+        const textCol =
+          civ.period === 'ancient' ? '#fef08a' : civ.period === 'classical' ? '#fed7aa' : '#e9d5ff';
+
+        ctx.save();
+        ctx.globalAlpha = p.alpha * 0.96;
+        ctx.fillStyle = 'rgba(12, 16, 30, 0.78)';
+        ctx.fillRect(p.sx + 4, p.sy - 8, tw + 8, 17);
+        ctx.strokeStyle = borderCol;
+        ctx.lineWidth = 1;
+        ctx.strokeRect(p.sx + 4, p.sy - 8, tw + 8, 17);
+        ctx.fillStyle = textCol;
+        ctx.fillText(label, p.sx + 8, p.sy + 0.5);
+        ctx.restore();
+      }
+    }
+
+    // 1o. World Macro Anthropological / Human Population Groups
+    if (this.config.layers.humanGroups) {
+      const showTier2 = this.camera.position.z < 3.2;
+      for (const grp of HUMAN_GROUP_REGIONS) {
+        const p = projectGeo(grp.lat, grp.lon, EARTH_RADIUS * 1.007);
+        if (!p) continue;
+
+        // Translucent regional color aura
+        ctx.save();
+        const grad = ctx.createRadialGradient(p.sx, p.sy, 2, p.sx, p.sy, grp.radiusPx);
+        grad.addColorStop(0, grp.color);
+        grad.addColorStop(1, 'rgba(0,0,0,0)');
+        ctx.globalAlpha = p.alpha * 0.36;
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.arc(p.sx, p.sy, grp.radiusPx, 0, Math.PI * 2);
+        ctx.fill();
+
+        if (grp.tier === 1 || showTier2) {
+          const text = this.camera.position.z < 2.8 ? `${grp.name} · ${grp.subLabel}` : grp.name;
+          ctx.font = '600 10.5px "Microsoft YaHei", sans-serif';
+          const tw = ctx.measureText(text).width;
+          if (canPlace(p.sx - tw * 0.5, p.sy - 8, tw + 8, 17)) {
+            ctx.globalAlpha = p.alpha * 0.94;
+            ctx.fillStyle = 'rgba(8, 15, 32, 0.72)';
+            ctx.fillRect(p.sx - tw * 0.5 - 4, p.sy - 8, tw + 8, 17);
+            ctx.strokeStyle = grp.color;
+            ctx.lineWidth = 1;
+            ctx.strokeRect(p.sx - tw * 0.5 - 4, p.sy - 8, tw + 8, 17);
+            ctx.fillStyle = grp.color;
+            ctx.fillText(text, p.sx - tw * 0.5, p.sy + 0.5);
+          }
+        }
+        ctx.restore();
+      }
+    }
+
+    // 1p. World Major Religion & Cultural Belief Regions
+    if (this.config.layers.religions) {
+      const showTier2 = this.camera.position.z < 3.2;
+      for (const rel of RELIGION_REGIONS) {
+        const p = projectGeo(rel.lat, rel.lon, EARTH_RADIUS * 1.007);
+        if (!p) continue;
+
+        ctx.save();
+        const grad = ctx.createRadialGradient(p.sx, p.sy, 2, p.sx, p.sy, rel.radiusPx);
+        grad.addColorStop(0, rel.color);
+        grad.addColorStop(1, 'rgba(0,0,0,0)');
+        ctx.globalAlpha = p.alpha * 0.36;
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.arc(p.sx, p.sy, rel.radiusPx, 0, Math.PI * 2);
+        ctx.fill();
+
+        if (rel.tier === 1 || showTier2) {
+          const text = `${rel.icon} ${rel.name}`;
+          ctx.font = '600 10.5px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+          const tw = ctx.measureText(text).width;
+          if (canPlace(p.sx - tw * 0.5, p.sy - 8, tw + 8, 17)) {
+            ctx.globalAlpha = p.alpha * 0.95;
+            ctx.fillStyle = 'rgba(8, 15, 32, 0.74)';
+            ctx.fillRect(p.sx - tw * 0.5 - 4, p.sy - 8, tw + 8, 17);
+            ctx.strokeStyle = rel.color;
+            ctx.lineWidth = 1;
+            ctx.strokeRect(p.sx - tw * 0.5 - 4, p.sy - 8, tw + 8, 17);
+            ctx.fillStyle = '#f8fafc';
+            ctx.fillText(text, p.sx - tw * 0.5, p.sy + 0.5);
+          }
+        }
+        ctx.restore();
+      }
+    }
+
+    // 1q. World City-Level Industrial & Manufacturing Hubs (sorted by tier, zoom-adaptive detail)
+    if (this.config.layers.industries) {
+      const maxTier = this.camera.position.z < 2.45 ? 3 : this.camera.position.z < 3.35 ? 2 : 1;
+      const showProducts = this.camera.position.z < 3.0;
+      const sortedHubs = [...INDUSTRY_HUBS].sort((a, b) => a.tier - b.tier);
+      for (const hub of sortedHubs) {
+        if (hub.tier > maxTier) continue;
+        const p = projectGeo(hub.lat, hub.lon, EARTH_RADIUS * 1.008);
+        if (!p) continue;
+
+        const text = showProducts ? `${hub.icon} ${hub.name} · ${hub.products}` : `${hub.icon} ${hub.name}`;
+        ctx.font = '600 10.5px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+        const tw = ctx.measureText(text).width;
+        if (!canPlace(p.sx + 6, p.sy - 8, tw + 8, 17)) continue;
+
+        ctx.save();
+        ctx.globalAlpha = p.alpha * 0.96;
+        ctx.fillStyle = 'rgba(8, 15, 32, 0.78)';
+        ctx.fillRect(p.sx + 4, p.sy - 8, tw + 8, 17);
+        ctx.strokeStyle = hub.color;
+        ctx.lineWidth = 1;
+        ctx.strokeRect(p.sx + 4, p.sy - 8, tw + 8, 17);
+        ctx.fillStyle = hub.color;
+        ctx.fillText(text, p.sx + 8, p.sy + 0.5);
+        ctx.restore();
+      }
+    }
+
+    // 1r. World Tourist Destinations & Global Outbound Tourism Flow Labels
+    if (this.config.layers.tourism) {
+      const showTier2 = this.camera.position.z < 3.1;
+      for (const spot of TOURISM_SPOTS) {
+        if (spot.tier === 2 && !showTier2) continue;
+        const p = projectGeo(spot.lat, spot.lon, EARTH_RADIUS * 1.009);
+        if (!p) continue;
+
+        const text = `${spot.icon} ${spot.name}`;
+        ctx.font = '600 10.5px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+        const tw = ctx.measureText(text).width;
+        if (!canPlace(p.sx + 6, p.sy - 8, tw + 8, 17)) continue;
+
+        ctx.save();
+        ctx.globalAlpha = p.alpha * 0.96;
+        ctx.fillStyle = 'rgba(20, 12, 32, 0.76)';
+        ctx.fillRect(p.sx + 4, p.sy - 8, tw + 8, 17);
+        ctx.strokeStyle = 'rgba(244, 114, 182, 0.78)';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(p.sx + 4, p.sy - 8, tw + 8, 17);
+        ctx.fillStyle = '#fbcfe8';
+        ctx.fillText(text, p.sx + 8, p.sy + 0.5);
+        ctx.restore();
+      }
+
+      // Major tourism flow labels along arc peaks
+      const tmpMid = new THREE.Vector3();
+      for (const arc of this.tourismArcCurves) {
+        if (!arc.primary && this.camera.position.z > 3.0) continue;
+        arc.curve.getPoint(0.5, tmpMid);
+        const world = tmpMid.clone().applyMatrix4(this.earthGroup.matrixWorld);
+        const outward = world.clone().sub(earthCenter).normalize();
+        const facing = outward.dot(viewAxis);
+        if (facing < 0.25) continue;
+
+        const ndc = world.project(this.camera);
+        const sx = (ndc.x * 0.5 + 0.5) * w;
+        const sy = (-ndc.y * 0.5 + 0.5) * h;
+        const text = `✈ ${arc.label}`;
+        ctx.font = '600 10px "Microsoft YaHei", sans-serif';
+        const tw = ctx.measureText(text).width;
+        if (!canPlace(sx - tw * 0.5, sy - 7, tw + 6, 14)) continue;
+
+        ctx.save();
+        ctx.globalAlpha = Math.min(1, (facing - 0.25) / 0.25) * 0.92;
+        ctx.fillStyle = '#fef08a';
+        ctx.shadowColor = 'rgba(0,0,0,0.95)';
+        ctx.shadowBlur = 4;
+        ctx.fillText(text, sx - tw * 0.5, sy);
+        ctx.restore();
+      }
+    }
+
+    // 1s. China Chunyun (Spring Festival) Population Migration Hub Halos & Labels
+    if (this.config.layers.chunyun) {
+      const showAllHubs = this.camera.position.z < 3.1;
+      for (const hub of CHUNYUN_HUBS) {
+        const p = projectGeo(hub.lat, hub.lon, EARTH_RADIUS * 1.008);
+        if (!p) continue;
+
+        // Festive crimson-gold hub halo
+        const haloR = hub.isOrigin ? 24 : 15;
+        ctx.save();
+        const grad = ctx.createRadialGradient(p.sx, p.sy, 1, p.sx, p.sy, haloR);
+        grad.addColorStop(0, hub.isOrigin ? 'rgba(239, 68, 68, 0.85)' : 'rgba(251, 146, 60, 0.65)');
+        grad.addColorStop(1, 'rgba(0,0,0,0)');
+        ctx.globalAlpha = p.alpha;
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.arc(p.sx, p.sy, haloR, 0, Math.PI * 2);
+        ctx.fill();
+
+        if (hub.isOrigin || showAllHubs) {
+          const text = hub.isOrigin ? `🧧 ${hub.name} · ${hub.role}` : `🏠 ${hub.name}`;
+          ctx.font = `${hub.isOrigin ? 700 : 600} 10.5px "Segoe UI Emoji", "Microsoft YaHei", sans-serif`;
+          const tw = ctx.measureText(text).width;
+          if (canPlace(p.sx + 6, p.sy - 8, tw + 8, 17)) {
+            ctx.globalAlpha = p.alpha * 0.96;
+            ctx.fillStyle = 'rgba(30, 8, 12, 0.8)';
+            ctx.fillRect(p.sx + 4, p.sy - 8, tw + 8, 17);
+            ctx.strokeStyle = hub.isOrigin ? '#ef4444' : '#f59e0b';
+            ctx.lineWidth = 1;
+            ctx.strokeRect(p.sx + 4, p.sy - 8, tw + 8, 17);
+            ctx.fillStyle = hub.isOrigin ? '#fef08a' : '#fed7aa';
+            ctx.fillText(text, p.sx + 8, p.sy + 0.5);
+          }
+        }
+        ctx.restore();
+      }
+    }
+
+    // 1t. World Cuisine & Regional Staple Foods Distribution
+    if (this.config.layers.worldCuisine) {
+      const maxTier = this.camera.position.z < 2.45 ? 3 : this.camera.position.z < 3.35 ? 2 : 1;
+      const showFullFoods = this.camera.position.z < 3.05;
+      const sortedCuisine = [...WORLD_CUISINES].sort((a, b) => a.tier - b.tier);
+      for (const item of sortedCuisine) {
+        if (item.tier > maxTier) continue;
+        const p = projectGeo(item.lat, item.lon, EARTH_RADIUS * 1.008);
+        if (!p) continue;
+
+        const localizedFoods = trGlobe(item.foods, this.config.language);
+        const shortFoods = localizedFoods.split('·').slice(0, 2).join('·').trim();
+        const text = showFullFoods
+          ? `${item.icon} ${item.region}[${item.foodType}] · ${localizedFoods}`
+          : `${item.icon} ${item.region}[${item.foodType}] · ${shortFoods}`;
+        ctx.font = '600 10.5px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+        const tw = ctx.measureText(text).width;
+        if (!canPlace(p.sx + 6, p.sy - 8, tw + 8, 17)) continue;
+
+        ctx.save();
+        ctx.globalAlpha = p.alpha * 0.96;
+        // Staple-category anchor dot
+        ctx.fillStyle = item.color;
+        ctx.beginPath();
+        ctx.arc(p.sx, p.sy, 2.8, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Dark translucent badge with staple-family border
+        ctx.fillStyle = 'rgba(18, 14, 26, 0.80)';
+        ctx.fillRect(p.sx + 4, p.sy - 8, tw + 8, 17);
+        ctx.strokeStyle = item.color;
+        ctx.lineWidth = 1;
+        ctx.strokeRect(p.sx + 4, p.sy - 8, tw + 8, 17);
+        ctx.fillStyle = '#fefce8';
+        ctx.fillText(text, p.sx + 8, p.sy + 0.5);
+        ctx.restore();
+      }
+    }
+
+    // 1u. World Railway, Highway & Transport Hub Cities
+    if (this.config.layers.transport) {
+      const maxTier = this.camera.position.z < 2.5 ? 3 : this.camera.position.z < 3.4 ? 2 : 1;
+      const showRole = this.camera.position.z < 3.15;
+      const sortedHubs = [...TRANSPORT_HUBS].sort((a, b) => a.tier - b.tier);
+      for (const hub of sortedHubs) {
+        if (hub.tier > maxTier) continue;
+        const p = projectGeo(hub.lat, hub.lon, EARTH_RADIUS * 1.0085);
+        if (!p) continue;
+
+        const icon = hub.kind === 'highway' ? '🛣️' : '🚄';
+        const borderCol = hub.kind === 'highway' ? '#38bdf8' : '#fbbf24';
+        const text = showRole ? `${icon} ${hub.name} · ${hub.role}` : `${icon} ${hub.name}`;
+        ctx.font = '600 10.5px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+        const tw = ctx.measureText(text).width;
+        if (!canPlace(p.sx + 6, p.sy - 8, tw + 8, 17)) continue;
+
+        ctx.save();
+        ctx.globalAlpha = p.alpha * 0.96;
+        // Subtle hub ring
+        ctx.strokeStyle = borderCol;
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.arc(p.sx, p.sy, 4.2, 0, Math.PI * 2);
+        ctx.stroke();
+
+        ctx.fillStyle = 'rgba(10, 16, 30, 0.82)';
+        ctx.fillRect(p.sx + 6, p.sy - 8, tw + 8, 17);
+        ctx.strokeStyle = borderCol;
+        ctx.lineWidth = 1;
+        ctx.strokeRect(p.sx + 6, p.sy - 8, tw + 8, 17);
+        ctx.fillStyle = hub.kind === 'highway' ? '#bae6fd' : '#fef08a';
+        ctx.fillText(text, p.sx + 10, p.sy + 0.5);
+        ctx.restore();
+      }
+
+      // Corridor labels along primary railways & highways
+      const corridors = [...WORLD_RAILWAYS, ...WORLD_HIGHWAYS];
+      for (const c of corridors) {
+        if (!c.primary && this.camera.position.z > 2.85) continue;
+        const midPt = c.points[Math.floor(c.points.length / 2)];
+        const p = projectGeo(midPt[0], midPt[1], EARTH_RADIUS * 1.009);
+        if (!p) continue;
+        const label = c.kind === 'rail' ? `🚆 ${c.name}` : `🛣️ ${c.name}`;
+        ctx.font = '600 9.5px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+        const tw = ctx.measureText(label).width;
+        if (!canPlace(p.sx - tw * 0.5, p.sy - 7, tw + 6, 14)) continue;
+
+        ctx.save();
+        ctx.globalAlpha = p.alpha * 0.9;
+        ctx.fillStyle = c.kind === 'rail' ? '#fde68a' : '#7dd3fc';
+        ctx.shadowColor = 'rgba(2, 6, 23, 0.96)';
+        ctx.shadowBlur = 4;
+        ctx.fillText(label, p.sx - tw * 0.5, p.sy);
+        ctx.restore();
+      }
+    }
+
+    // 1v. British Crown Realms, Overseas Territories & Commonwealth of Nations
+    if (this.config.layers.britishCommonwealth) {
+      const maxTier = this.camera.position.z < 2.5 ? 3 : this.camera.position.z < 3.4 ? 2 : 1;
+      const showStatus = this.camera.position.z < 3.25;
+      const sorted = [...COMMONWEALTH_NODES].sort((a, b) => a.tier - b.tier);
+      for (const node of sorted) {
+        if (node.tier > maxTier) continue;
+        const p = projectGeo(node.lat, node.lon, EARTH_RADIUS * 1.0085);
+        if (!p) continue;
+
+        const isCrown = node.kind === 'uk' || node.kind === 'realm';
+        const isTerr = node.kind === 'territory';
+        const color = isCrown ? '#facc15' : isTerr ? '#fb7185' : '#60a5fa';
+        const icon = isCrown ? '👑' : isTerr ? '🇬🇧' : '🌐';
+        const text = showStatus || isCrown ? `${icon} ${node.name} · ${node.status}` : `${icon} ${node.name}`;
+
+        ctx.save();
+        // Soft regional halo
+        const haloR = node.kind === 'uk' ? 24 : isCrown ? 18 : 12;
+        const grad = ctx.createRadialGradient(p.sx, p.sy, 1, p.sx, p.sy, haloR);
+        grad.addColorStop(0, isCrown ? 'rgba(250, 204, 21, 0.52)' : isTerr ? 'rgba(251, 113, 133, 0.45)' : 'rgba(96, 165, 250, 0.34)');
+        grad.addColorStop(1, 'rgba(0,0,0,0)');
+        ctx.globalAlpha = p.alpha;
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.arc(p.sx, p.sy, haloR, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.font = `${isCrown ? 700 : 600} 10.5px "Segoe UI Emoji", "Microsoft YaHei", sans-serif`;
+        const tw = ctx.measureText(text).width;
+        if (canPlace(p.sx + 6, p.sy - 8, tw + 8, 17)) {
+          ctx.globalAlpha = p.alpha * 0.96;
+          ctx.fillStyle = 'rgba(12, 16, 30, 0.82)';
+          ctx.fillRect(p.sx + 4, p.sy - 8, tw + 8, 17);
+          ctx.strokeStyle = color;
+          ctx.lineWidth = 1;
+          ctx.strokeRect(p.sx + 4, p.sy - 8, tw + 8, 17);
+          ctx.fillStyle = isCrown ? '#fef08a' : isTerr ? '#fecdd3' : '#dbeafe';
+          ctx.fillText(text, p.sx + 8, p.sy + 0.5);
+        }
+        ctx.restore();
+      }
+    }
+
+    // 1w. World Major Languages & Speaker Population Distribution
+    if (this.config.layers.worldLanguages) {
+      const maxTier = this.camera.position.z < 2.6 ? 3 : this.camera.position.z < 3.4 ? 2 : 1;
+      const showFamily = this.camera.position.z < 3.15;
+      const sortedLangs = [...WORLD_LANGUAGES].sort((a, b) => a.tier - b.tier);
+      for (const lang of sortedLangs) {
+        if (lang.tier > maxTier) continue;
+        const p = projectGeo(lang.lat, lang.lon, EARTH_RADIUS * 1.0075);
+        if (!p) continue;
+
+        ctx.save();
+        // Translucent speaker-population territory halo
+        const grad = ctx.createRadialGradient(p.sx, p.sy, 2, p.sx, p.sy, lang.radiusPx);
+        grad.addColorStop(0, lang.color);
+        grad.addColorStop(1, 'rgba(0,0,0,0)');
+        ctx.globalAlpha = p.alpha * 0.34;
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.arc(p.sx, p.sy, lang.radiusPx, 0, Math.PI * 2);
+        ctx.fill();
+
+        const text = showFamily
+          ? `🗣️ ${lang.name} · ${lang.speakers} (${lang.family})`
+          : `🗣️ ${lang.name} · ${lang.speakers}`;
+        ctx.font = '600 10.5px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+        const tw = ctx.measureText(text).width;
+        if (canPlace(p.sx - tw * 0.5, p.sy - 8, tw + 8, 17)) {
+          ctx.globalAlpha = p.alpha * 0.96;
+          ctx.fillStyle = 'rgba(10, 15, 30, 0.80)';
+          ctx.fillRect(p.sx - tw * 0.5 - 4, p.sy - 8, tw + 8, 17);
+          ctx.strokeStyle = lang.color;
+          ctx.lineWidth = 1;
+          ctx.strokeRect(p.sx - tw * 0.5 - 4, p.sy - 8, tw + 8, 17);
+          ctx.fillStyle = '#f8fafc';
+          ctx.fillText(text, p.sx - tw * 0.5, p.sy + 0.5);
+        }
+        ctx.restore();
+      }
+    }
+
+    // 1x. World Annual Precipitation Isohyet Contour Labels & Wet/Dry Landmarks
+    if (this.config.layers.precipitationContours) {
+      const showTier2 = this.camera.position.z < 3.2;
+      // Wet & dry extreme landmarks first
+      for (const lm of PRECIP_LANDMARKS) {
+        if (lm.tier === 2 && !showTier2) continue;
+        const p = projectGeo(lm.lat, lm.lon, EARTH_RADIUS * 1.0085);
+        if (!p) continue;
+        const text = `${lm.icon} ${lm.name} · ${lm.value}`;
+        ctx.font = '600 10.5px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+        const tw = ctx.measureText(text).width;
+        if (!canPlace(p.sx + 5, p.sy - 8, tw + 8, 17)) continue;
+
+        ctx.save();
+        ctx.globalAlpha = p.alpha * 0.96;
+        ctx.fillStyle = 'rgba(8, 15, 32, 0.80)';
+        ctx.fillRect(p.sx + 4, p.sy - 8, tw + 8, 17);
+        ctx.strokeStyle = lm.color;
+        ctx.lineWidth = 1;
+        ctx.strokeRect(p.sx + 4, p.sy - 8, tw + 8, 17);
+        ctx.fillStyle = lm.color;
+        ctx.fillText(text, p.sx + 8, p.sy + 0.5);
+        ctx.restore();
+      }
+
+      // Numeric isohyet contour labels (200mm, 400mm, 800mm, 1500mm, 2500mm, 3500mm)
+      ctx.font = '700 9.5px "Segoe UI", "Microsoft YaHei", sans-serif';
+      for (const batch of this.precipIsohyets) {
+        const lbl = batch.level.label;
+        const tw = ctx.measureText(lbl).width;
+        for (const anchor of batch.labelAnchors) {
+          const p = projectGeo(anchor.lat, anchor.lon, EARTH_RADIUS * 1.0075);
+          if (!p) continue;
+          if (!canPlace(p.sx - tw * 0.5 - 3, p.sy - 6, tw + 6, 13)) continue;
+
+          ctx.save();
+          ctx.globalAlpha = p.alpha * 0.92;
+          ctx.fillStyle = 'rgba(4, 10, 22, 0.78)';
+          ctx.fillRect(p.sx - tw * 0.5 - 3, p.sy - 6, tw + 6, 13);
+          ctx.fillStyle = batch.level.cssColor;
+          ctx.fillText(lbl, p.sx - tw * 0.5, p.sy + 0.5);
+          ctx.restore();
+        }
       }
     }
 
@@ -2217,27 +3742,70 @@ export class EarthScene {
         this.tiangongPulseRing.scale.set(pulse, pulse, 1);
       }
 
-      // Animate ocean current flow beads & migrating bird flyway dots
-      if (this.config.layers.oceanCurrents && this.currentFlowDots) {
-        const posAttr = this.currentFlowDots.geometry.getAttribute('position') as THREE.BufferAttribute;
-        const arr = posAttr.array as Float32Array;
-        const tmp = new THREE.Vector3();
+      // Animate flowing luminous comet ribbons along every ocean current
+      if (this.config.layers.oceanCurrents && this.currentFlowRibbons) {
+        const posAttr = this.currentFlowRibbons.geometry.getAttribute('position') as THREE.BufferAttribute;
+        const colAttr = this.currentFlowRibbons.geometry.getAttribute('color') as THREE.BufferAttribute;
+        const posArr = posAttr.array as Float32Array;
+        const colArr = colAttr.array as Float32Array;
+
+        const streaksPerCurrent = 8;
+        const segsPerStreak = 6;
+        const streakSpan = 0.085; // each glowing pulse spans ~8.5% of the current spline
+        const rStream = EARTH_RADIUS * 1.0065;
+        const p0 = new THREE.Vector3();
+        const p1 = new THREE.Vector3();
+
+        let segCursor = 0;
         for (let i = 0; i < this.currentFlowSplines.length; i++) {
-          const curve = this.currentFlowSplines[i].curve;
-          for (let b = 0; b < 6; b++) {
-            const t = (this.elapsedSec * 0.08 + b / 6 + i * 0.13) % 1;
-            curve.getPoint(t, tmp);
-            tmp.normalize().multiplyScalar(EARTH_RADIUS * 1.0065);
-            const idx = (i * 6 + b) * 3;
-            arr[idx] = tmp.x;
-            arr[idx + 1] = tmp.y;
-            arr[idx + 2] = tmp.z;
+          const { curve, isWarm } = this.currentFlowSplines[i];
+          const rCol = isWarm ? 1.0 : 0.22;
+          const gCol = isWarm ? 0.42 : 0.90;
+          const bCol = isWarm ? 0.36 : 1.0;
+
+          for (let b = 0; b < streaksPerCurrent; b++) {
+            const headT = (this.elapsedSec * 0.065 + b / streaksPerCurrent + i * 0.11) % 1;
+            for (let s = 0; s < segsPerStreak; s++) {
+              const base = segCursor * 6;
+              segCursor++;
+
+              const t0 = headT - (s / segsPerStreak) * streakSpan;
+              const t1 = headT - ((s + 1) / segsPerStreak) * streakSpan;
+              if (t1 < 0 || t0 > 1) {
+                posArr[base] = posArr[base + 1] = posArr[base + 2] = 0;
+                posArr[base + 3] = posArr[base + 4] = posArr[base + 5] = 0;
+                continue;
+              }
+
+              curve.getPoint(Math.max(0, Math.min(1, t0)), p0);
+              curve.getPoint(Math.max(0, Math.min(1, t1)), p1);
+              p0.normalize().multiplyScalar(rStream);
+              p1.normalize().multiplyScalar(rStream);
+
+              posArr[base] = p0.x;
+              posArr[base + 1] = p0.y;
+              posArr[base + 2] = p0.z;
+              posArr[base + 3] = p1.x;
+              posArr[base + 4] = p1.y;
+              posArr[base + 5] = p1.z;
+
+              // Bright glowing head tapering smoothly to transparent tail
+              const f0 = Math.pow(1 - s / segsPerStreak, 1.5);
+              const f1 = Math.pow(1 - (s + 1) / segsPerStreak, 1.5);
+              colArr[base] = rCol * f0;
+              colArr[base + 1] = gCol * f0;
+              colArr[base + 2] = bCol * f0;
+              colArr[base + 3] = rCol * f1;
+              colArr[base + 4] = gCol * f1;
+              colArr[base + 5] = bCol * f1;
+            }
           }
         }
         posAttr.needsUpdate = true;
+        colAttr.needsUpdate = true;
       }
 
-      if (this.config.layers.migrationAndRoutes && this.flywayDots) {
+      if (this.config.layers.birdMigration && this.flywayDots) {
         const posAttr = this.flywayDots.geometry.getAttribute('position') as THREE.BufferAttribute;
         const arr = posAttr.array as Float32Array;
         const tmp = new THREE.Vector3();
@@ -2256,6 +3824,43 @@ export class EarthScene {
         posAttr.needsUpdate = true;
       }
 
+      if (this.config.layers.tourism && this.tourismFlowDots) {
+        const posAttr = this.tourismFlowDots.geometry.getAttribute('position') as THREE.BufferAttribute;
+        const arr = posAttr.array as Float32Array;
+        const tmp = new THREE.Vector3();
+        for (let i = 0; i < this.tourismArcCurves.length; i++) {
+          const curve = this.tourismArcCurves[i].curve;
+          for (let b = 0; b < 5; b++) {
+            const t = (this.elapsedSec * 0.14 + b / 5 + i * 0.17) % 1;
+            curve.getPoint(t, tmp);
+            const idx = (i * 5 + b) * 3;
+            arr[idx] = tmp.x;
+            arr[idx + 1] = tmp.y;
+            arr[idx + 2] = tmp.z;
+          }
+        }
+        posAttr.needsUpdate = true;
+      }
+
+      if (this.config.layers.chunyun && this.chunyunFlowDots) {
+        const posAttr = this.chunyunFlowDots.geometry.getAttribute('position') as THREE.BufferAttribute;
+        const arr = posAttr.array as Float32Array;
+        const tmp = new THREE.Vector3();
+        const dotsPerArc = 6;
+        for (let i = 0; i < this.chunyunArcCurves.length; i++) {
+          const curve = this.chunyunArcCurves[i].curve;
+          for (let b = 0; b < dotsPerArc; b++) {
+            const t = (this.elapsedSec * 0.22 + b / dotsPerArc + i * 0.13) % 1;
+            curve.getPoint(t, tmp);
+            const idx = (i * dotsPerArc + b) * 3;
+            arr[idx] = tmp.x;
+            arr[idx + 1] = tmp.y;
+            arr[idx + 2] = tmp.z;
+          }
+        }
+        posAttr.needsUpdate = true;
+      }
+
       // Animate probe pin subtle pulse
       if (this.probePin && this.probePin.visible) {
         const pScale = 1.0 + 0.25 * Math.sin(this.elapsedSec * 4.5);
@@ -2266,7 +3871,12 @@ export class EarthScene {
       this.updateWindParticles(dt);
       this.updateRainParticles(dt);
       if (this.config.layers.flights) {
-        advanceFlights(this.flightSnapshot, dt);
+        // Throttle aircraft dead-reckoning to once every 2.0s to minimize CPU usage across thousands of flights
+        this.flightAdvanceAccum += dt;
+        if (this.flightAdvanceAccum >= 2.0) {
+          advanceFlights(this.flightSnapshot, this.flightAdvanceAccum);
+          this.flightAdvanceAccum = 0;
+        }
       }
 
       this.renderer.render(this.scene, this.camera);
@@ -2274,6 +3884,135 @@ export class EarthScene {
     };
 
     this.animFrameId = requestAnimationFrame(loop);
+  }
+
+  private hideFlightTooltip(): void {
+    this.hoveredFlight = null;
+    if (this.flightRouteDebounce !== null) {
+      window.clearTimeout(this.flightRouteDebounce);
+      this.flightRouteDebounce = null;
+    }
+    if (this.flightTooltipEl) {
+      this.flightTooltipEl.style.display = 'none';
+    }
+  }
+
+  private handleFlightHover(clientX: number, clientY: number): void {
+    if (!this.config.layers.flights || this.visibleFlights.length === 0) {
+      this.hideFlightTooltip();
+      return;
+    }
+
+    const hitRadiusSq = 14 * 14;
+    let best: FlightAircraft | null = null;
+    let bestDistSq = hitRadiusSq;
+
+    for (let i = 0; i < this.visibleFlights.length; i++) {
+      const vf = this.visibleFlights[i];
+      const dx = vf.sx - clientX;
+      const dy = vf.sy - clientY;
+      const d2 = dx * dx + dy * dy;
+      if (d2 < bestDistSq) {
+        bestDistSq = d2;
+        best = vf.ac;
+      }
+    }
+
+    if (!best) {
+      if (this.hoveredFlight) {
+        this.hideFlightTooltip();
+        this.renderer.domElement.style.cursor = 'grab';
+      }
+      return;
+    }
+
+    this.hoveredCursorX = clientX;
+    this.hoveredCursorY = clientY;
+    this.renderer.domElement.style.cursor = 'pointer';
+
+    const changed = !this.hoveredFlight || this.hoveredFlight.icao24 !== best.icao24;
+    this.hoveredFlight = best;
+
+    const cached = getCachedFlightRoute(best.callsign);
+    this.renderFlightTooltip(best, cached, cached === undefined);
+
+    if (changed && cached === undefined) {
+      if (this.flightRouteDebounce !== null) {
+        window.clearTimeout(this.flightRouteDebounce);
+      }
+      const targetFlight = best;
+      this.flightRouteDebounce = window.setTimeout(() => {
+        void fetchFlightRoute(targetFlight.callsign).then((route) => {
+          if (this.hoveredFlight && this.hoveredFlight.icao24 === targetFlight.icao24) {
+            this.renderFlightTooltip(targetFlight, route, false);
+          }
+        });
+      }, 150);
+    }
+  }
+
+  private renderFlightTooltip(ac: FlightAircraft, route: FlightRouteInfo | undefined, loading: boolean): void {
+    const el = this.flightTooltipEl;
+    if (!el) return;
+
+    const isZh = this.config.language === 'zh-CN' || this.config.language === 'zh-TW';
+    const altKm = (ac.altitudeM / 1000).toFixed(1);
+    const speedKmh = Math.round(ac.velocityMs * 3.6);
+    const headingDeg = Math.round(ac.headingDeg);
+
+    const flightTitle =
+      route && route.found && route.callsignIata && route.callsignIata !== ac.callsign
+        ? `✈ ${route.callsignIata} (${ac.callsign})`
+        : `✈ ${ac.callsign || ac.icao24.toUpperCase()}`;
+
+    const airlineStr = route && route.found && route.airlineName ? route.airlineName : ac.country || '';
+
+    let routeHtml = '';
+    if (route && route.found) {
+      routeHtml = `
+        <div class="ft-route">
+          <div class="ft-airport">
+            <span class="ft-iata">${route.originIata || '---'}</span>
+            <span class="ft-city">${route.originCity || route.originName || ''}</span>
+          </div>
+          <span class="ft-arrow">→</span>
+          <div class="ft-airport dest">
+            <span class="ft-iata">${route.destIata || '---'}</span>
+            <span class="ft-city">${route.destCity || route.destName || ''}</span>
+          </div>
+        </div>
+      `;
+    } else if (loading) {
+      routeHtml = `<div class="ft-route-status">${isZh ? '正在查询出发地与目的地...' : 'Looking up origin & destination...'}</div>`;
+    } else {
+      routeHtml = `<div class="ft-route-status">${isZh ? '暂无公开航线信息 (通航/包机)' : 'Route unavailable (charter / GA)'}</div>`;
+    }
+
+    el.innerHTML = `
+      <div class="ft-head">
+        <span class="ft-callsign">${flightTitle}</span>
+        <span class="ft-airline">${airlineStr}</span>
+      </div>
+      ${routeHtml}
+      <div class="ft-meta">
+        <span>${isZh ? '高度' : 'Alt'} ${altKm} km</span>
+        <span>${isZh ? '速度' : 'Spd'} ${speedKmh} km/h</span>
+        <span>${isZh ? '航向' : 'Hdg'} ${headingDeg}°</span>
+      </div>
+    `;
+
+    el.style.display = 'block';
+    const rect = el.getBoundingClientRect();
+    let left = this.hoveredCursorX + 16;
+    let top = this.hoveredCursorY + 16;
+    if (left + rect.width > window.innerWidth - 12) {
+      left = Math.max(12, this.hoveredCursorX - rect.width - 14);
+    }
+    if (top + rect.height > window.innerHeight - 12) {
+      top = Math.max(12, this.hoveredCursorY - rect.height - 14);
+    }
+    el.style.left = `${Math.round(left)}px`;
+    el.style.top = `${Math.round(top)}px`;
   }
 
   public stop(): void {

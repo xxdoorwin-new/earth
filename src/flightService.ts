@@ -15,9 +15,112 @@ export interface FlightSnapshot {
   source: 'opensky' | 'adsb-lol' | 'cache';
 }
 
+export interface FlightRouteInfo {
+  callsign: string;
+  callsignIata: string;
+  airlineName: string;
+  originIata: string;
+  originCity: string;
+  originName: string;
+  originCountry: string;
+  destIata: string;
+  destCity: string;
+  destName: string;
+  destCountry: string;
+  found: boolean;
+}
+
 const FLIGHT_CACHE_KEY = 'earth_wallpaper_flights_v1';
 const FLIGHT_CACHE_TTL_MS = 10 * 60 * 1000;
-const MAX_AIRCRAFT = 1200;
+const MAX_AIRCRAFT = 4500;
+
+const ROUTE_CACHE = new Map<string, FlightRouteInfo>();
+const ROUTE_INFLIGHT = new Map<string, Promise<FlightRouteInfo>>();
+
+/**
+ * Queries real-time origin & destination airport info for a commercial callsign via ADSBDB (CORS *).
+ * Results are cached in memory so repeated hovers are instant.
+ */
+export async function fetchFlightRoute(callsign: string): Promise<FlightRouteInfo> {
+  const clean = callsign.trim().toUpperCase();
+  const empty: FlightRouteInfo = {
+    callsign: clean,
+    callsignIata: '',
+    airlineName: '',
+    originIata: '',
+    originCity: '',
+    originName: '',
+    originCountry: '',
+    destIata: '',
+    destCity: '',
+    destName: '',
+    destCountry: '',
+    found: false
+  };
+  if (!clean || clean.length < 3) return empty;
+
+  const cached = ROUTE_CACHE.get(clean);
+  if (cached) return cached;
+
+  const pending = ROUTE_INFLIGHT.get(clean);
+  if (pending) return pending;
+
+  const req = (async () => {
+    try {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 6000);
+      const resp = await fetch(`https://api.adsbdb.com/v0/callsign/${encodeURIComponent(clean)}`, {
+        signal: ctrl.signal
+      });
+      clearTimeout(timer);
+      if (resp.ok) {
+        const json = (await resp.json()) as {
+          response?: {
+            flightroute?: {
+              callsign?: string;
+              callsign_iata?: string;
+              airline?: { name?: string };
+              origin?: { iata_code?: string; icao_code?: string; municipality?: string; name?: string; country_iso_name?: string };
+              destination?: { iata_code?: string; icao_code?: string; municipality?: string; name?: string; country_iso_name?: string };
+            };
+          };
+        };
+        const fr = json.response?.flightroute;
+        if (fr && fr.origin && fr.destination) {
+          const info: FlightRouteInfo = {
+            callsign: clean,
+            callsignIata: fr.callsign_iata || '',
+            airlineName: fr.airline?.name || '',
+            originIata: fr.origin.iata_code || fr.origin.icao_code || '',
+            originCity: fr.origin.municipality || '',
+            originName: fr.origin.name || '',
+            originCountry: fr.origin.country_iso_name || '',
+            destIata: fr.destination.iata_code || fr.destination.icao_code || '',
+            destCity: fr.destination.municipality || '',
+            destName: fr.destination.name || '',
+            destCountry: fr.destination.country_iso_name || '',
+            found: true
+          };
+          ROUTE_CACHE.set(clean, info);
+          return info;
+        }
+      }
+    } catch {
+      // Ignore network errors
+    } finally {
+      ROUTE_INFLIGHT.delete(clean);
+    }
+    ROUTE_CACHE.set(clean, empty);
+    return empty;
+  })();
+
+  ROUTE_INFLIGHT.set(clean, req);
+  return req;
+}
+
+export function getCachedFlightRoute(callsign: string): FlightRouteInfo | undefined {
+  return ROUTE_CACHE.get(callsign.trim().toUpperCase());
+}
 
 function loadCachedFlights(): FlightSnapshot | null {
   try {
@@ -200,7 +303,7 @@ export async function fetchLiveFlights(): Promise<FlightSnapshot> {
  * Smoothly advances each aircraft along its real heading & ground speed between API polls.
  */
 export function advanceFlights(snapshot: FlightSnapshot, dtSec: number): void {
-  if (dtSec <= 0 || dtSec > 2) return;
+  if (dtSec <= 0 || dtSec > 10) return;
   const DEG2RAD = Math.PI / 180;
   const METERS_PER_DEG_LAT = 111320;
 

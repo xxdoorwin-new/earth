@@ -433,3 +433,141 @@ export function getPropagatedTiangongState(now: Date): ISSState {
     track: buildOrbitTrack(lat, lon, incDeg, periodMin, Math.cos(u) >= 0)
   };
 }
+
+export interface SpacecraftMeta {
+  noradId: number;
+  name: string;
+  colorHex: number;
+  cssColor: string;
+  orbitRadius: number;
+  fallbackIncDeg: number;
+  fallbackPeriodMin: number;
+  fallbackAltKm: number;
+  phaseOffsetSec: number;
+}
+
+export interface TrackedSpacecraftState {
+  meta: SpacecraftMeta;
+  state: ISSState;
+}
+
+export const FAMOUS_SPACECRAFT: SpacecraftMeta[] = [
+  {
+    noradId: 20580,
+    name: '哈勃太空望远镜 (HST)',
+    colorHex: 0xc084fc,
+    cssColor: '#d8b4fe',
+    orbitRadius: 1.074,
+    fallbackIncDeg: 28.47,
+    fallbackPeriodMin: 95.4,
+    fallbackAltKm: 525,
+    phaseOffsetSec: 620
+  },
+  {
+    noradId: 33053,
+    name: '费米伽马射线望远镜',
+    colorHex: 0x34d399,
+    cssColor: '#6ee7b7',
+    orbitRadius: 1.077,
+    fallbackIncDeg: 25.58,
+    fallbackPeriodMin: 95.3,
+    fallbackAltKm: 535,
+    phaseOffsetSec: 2100
+  },
+  {
+    noradId: 41173,
+    name: '悟空暗物质卫星 (DAMPE)',
+    colorHex: 0xf472b6,
+    cssColor: '#f9a8d4',
+    orbitRadius: 1.071,
+    fallbackIncDeg: 97.4,
+    fallbackPeriodMin: 94.6,
+    fallbackAltKm: 500,
+    phaseOffsetSec: 3400
+  },
+  {
+    noradId: 42758,
+    name: '慧眼X射线望远镜 (HXMT)',
+    colorHex: 0xfbbf24,
+    cssColor: '#fde68a',
+    orbitRadius: 1.078,
+    fallbackIncDeg: 43.0,
+    fallbackPeriodMin: 95.6,
+    fallbackAltKm: 550,
+    phaseOffsetSec: 1200
+  },
+  {
+    noradId: 25994,
+    name: 'Terra 地球观测卫星',
+    colorHex: 0x60a5fa,
+    cssColor: '#93c5fd',
+    orbitRadius: 1.092,
+    fallbackIncDeg: 98.2,
+    fallbackPeriodMin: 98.9,
+    fallbackAltKm: 705,
+    phaseOffsetSec: 4100
+  },
+  {
+    noradId: 49260,
+    name: '陆地卫星9号 (Landsat 9)',
+    colorHex: 0xa3e635,
+    cssColor: '#bef264',
+    orbitRadius: 1.095,
+    fallbackIncDeg: 98.2,
+    fallbackPeriodMin: 98.9,
+    fallbackAltKm: 705,
+    phaseOffsetSec: 1700
+  }
+];
+
+/**
+ * Fetches live NORAD TLEs for all famous Earth-orbiting space telescopes & science spacecraft.
+ */
+export async function fetchFamousSpacecraftElements(): Promise<TrackedSpacecraftState[]> {
+  await Promise.all(
+    FAMOUS_SPACECRAFT.map(async (meta) => {
+      const tle = await fetchLiveTLE(meta.noradId);
+      if (tle) {
+        satrecCache[meta.noradId] = {
+          satrec: satellite.twoline2satrec(tle.line1, tle.line2),
+          live: true
+        };
+      }
+    })
+  );
+  return getPropagatedSpacecraftStates(new Date());
+}
+
+export function getPropagatedSpacecraftStates(now: Date): TrackedSpacecraftState[] {
+  return FAMOUS_SPACECRAFT.map((meta) => {
+    ensureSatrecFromCache(meta.noradId);
+    const entry = satrecCache[meta.noradId];
+    if (entry) {
+      const state = propagateWithSGP4(entry.satrec, now, entry.live);
+      if (state) return { meta, state };
+    }
+
+    const periodSec = meta.fallbackPeriodMin * 60;
+    const inc = meta.fallbackIncDeg * DEG2RAD;
+    const sec = now.getTime() / 1000 + meta.phaseOffsetSec;
+    const u = ((sec % periodSec) / periodSec) * Math.PI * 2;
+    const lat = Math.asin(Math.sin(inc) * Math.sin(u)) * RAD2DEG;
+    const earthRot = ((sec % 86164) / 86164) * 360;
+    const lon =
+      (((Math.atan2(Math.cos(inc) * Math.sin(u), Math.cos(u)) * RAD2DEG - earthRot + meta.noradId % 360) % 360) + 540) %
+        360 -
+      180;
+    return {
+      meta,
+      state: {
+        lat,
+        lon,
+        altitudeKm: meta.fallbackAltKm,
+        velocityKmh: 27200,
+        timestamp: now.getTime(),
+        live: false,
+        track: buildOrbitTrack(lat, lon, meta.fallbackIncDeg, meta.fallbackPeriodMin, Math.cos(u) >= 0)
+      }
+    };
+  });
+}

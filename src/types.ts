@@ -14,7 +14,24 @@ export interface LayerConfig {
   geology: boolean;
   oceanCurrents: boolean;
   airQuality: boolean;
-  migrationAndRoutes: boolean;
+  birdMigration: boolean;
+  subseaAndShipping: boolean;
+  population: boolean;
+  wildlife: boolean;
+  countryGdp: boolean;
+  minerals: boolean;
+  agricultureAndFishery: boolean;
+  civilizations: boolean;
+  humanGroups: boolean;
+  religions: boolean;
+  industries: boolean;
+  tourism: boolean;
+  chunyun: boolean;
+  worldCuisine: boolean;
+  transport: boolean;
+  britishCommonwealth: boolean;
+  worldLanguages: boolean;
+  precipitationContours: boolean;
   moon: boolean;
   hud: boolean;
 }
@@ -40,6 +57,8 @@ export interface AppConfig {
   paused: boolean;
   /** Display layer mode synced from Windows host */
   displayMode: 'wallpaper' | 'foreground';
+  /** UI language code (e.g. 'zh-CN', 'en', 'de', 'fr', 'es', 'ja', 'ko', 'ar', 'ru', ...) */
+  language: string;
   /** Layer toggles - all enabled by default */
   layers: LayerConfig;
 }
@@ -55,6 +74,7 @@ export const DEFAULT_CONFIG: AppConfig = {
   windDensity: 1.0,
   paused: false,
   displayMode: 'wallpaper',
+  language: 'en',
   layers: {
     dayNight: true,
     cityLights: true,
@@ -71,7 +91,24 @@ export const DEFAULT_CONFIG: AppConfig = {
     geology: false,
     oceanCurrents: false,
     airQuality: false,
-    migrationAndRoutes: false,
+    birdMigration: false,
+    subseaAndShipping: false,
+    population: false,
+    wildlife: false,
+    countryGdp: false,
+    minerals: false,
+    agricultureAndFishery: false,
+    civilizations: false,
+    humanGroups: false,
+    religions: false,
+    industries: false,
+    tourism: false,
+    chunyun: false,
+    worldCuisine: false,
+    transport: false,
+    britishCommonwealth: false,
+    worldLanguages: false,
+    precipitationContours: false,
     moon: true,
     hud: true
   }

@@ -138,8 +138,8 @@ export async function loadSatelliteConstellations(
   propagateSatellites(core, new Date());
   onUpdate(core);
 
-  // Load a clean 200-satellite Starlink sample asynchronously so core sats appear instantaneously
-  const starlinkItems = await fetchGroupTLE('starlink', 'earth_sat_starlink_v1', 200);
+  // Load a rich 600-satellite real-time SpaceX Starlink mesh asynchronously so core sats appear instantaneously
+  const starlinkItems = await fetchGroupTLE('starlink', 'earth_sat_starlink_v2', 600);
   if (starlinkItems.length > 0) {
     const all = [...core, ...buildTrackedList(starlinkItems, 'starlink')];
     propagateSatellites(all, new Date());

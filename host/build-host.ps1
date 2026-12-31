@@ -52,6 +52,7 @@ if (-not (Test-Path $csc)) {
 
 $exeOut = Join-Path $outDir 'EarthLiveWallpaper.exe'
 $srcFile = Join-Path $PSScriptRoot 'EarthWallpaperHost.cs'
+$i18nFile = Join-Path $PSScriptRoot 'I18n.cs'
 
 Write-Output "Compiling EarthLiveWallpaper.exe ..."
 & $csc `
@@ -60,6 +61,7 @@ Write-Output "Compiling EarthLiveWallpaper.exe ..."
     /platform:x64 `
     /optimize+ `
     /utf8output `
+    /codepage:65001 `
     /out:$exeOut `
     /r:System.dll `
     /r:System.Drawing.dll `
@@ -67,7 +69,8 @@ Write-Output "Compiling EarthLiveWallpaper.exe ..."
     /r:System.Web.Extensions.dll `
     /r:$wv2CoreDll `
     /r:$wv2WinFormsDll `
-    $srcFile
+    $srcFile `
+    $i18nFile
 
 if ($LASTEXITCODE -ne 0) {
     throw "Compilation failed with exit code $LASTEXITCODE"

@@ -1,8 +1,10 @@
 import './style.css';
 import {
+  fetchFamousSpacecraftElements,
   fetchISSPosition,
   fetchTiangongElements,
   getPropagatedISSState,
+  getPropagatedSpacecraftStates,
   getPropagatedTiangongState
 } from './astronomy';
 import { EarthScene } from './earthScene';
@@ -161,7 +163,7 @@ async function bootstrap(): Promise<void> {
     }
     if (config.layers.geology) ensureGeologyLoaded();
     if (config.layers.airQuality) ensureAQILoaded();
-    if (config.layers.migrationAndRoutes) ensureSubseaLoaded();
+    if (config.layers.subseaAndShipping) ensureSubseaLoaded();
     if (config.displayMode === 'wallpaper') scene.clearProbe();
     hud.renderPreviewControls(config);
     syncHud();
@@ -281,11 +283,17 @@ async function bootstrap(): Promise<void> {
     scene.updateTiangong(tiangongState);
     syncHud();
   };
+  const syncFamousCraft = async () => {
+    const list = await fetchFamousSpacecraftElements();
+    scene.updateFamousSpacecraft(list);
+  };
   void syncISS();
   void syncTiangong();
+  void syncFamousCraft();
   setInterval(() => {
     void syncISS();
     void syncTiangong();
+    void syncFamousCraft();
   }, 2 * 60 * 60 * 1000);
 
   setInterval(() => {
@@ -295,6 +303,9 @@ async function bootstrap(): Promise<void> {
       tiangongState = getPropagatedTiangongState(now);
       scene.updateISS(issState);
       scene.updateTiangong(tiangongState);
+      if (config.layers.iss) {
+        scene.updateFamousSpacecraft(getPropagatedSpacecraftStates(now));
+      }
       if (config.layers.satellites && trackedSatellites.length > 0) {
         propagateSatellites(trackedSatellites, now);
         scene.updateSatellites(trackedSatellites);

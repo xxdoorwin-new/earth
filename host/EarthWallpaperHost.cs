@@ -32,9 +32,50 @@ namespace EarthLiveWallpaper
         public bool geology = false;
         public bool oceanCurrents = false;
         public bool airQuality = false;
-        public bool migrationAndRoutes = false;
+        public bool birdMigration = false;
+        public bool subseaAndShipping = false;
+        public bool population = false;
+        public bool wildlife = false;
+        public bool countryGdp = false;
+        public bool minerals = false;
+        public bool agricultureAndFishery = false;
+        public bool civilizations = false;
+        public bool humanGroups = false;
+        public bool religions = false;
+        public bool industries = false;
+        public bool tourism = false;
+        public bool chunyun = false;
+        public bool worldCuisine = false;
+        public bool transport = false;
+        public bool britishCommonwealth = false;
+        public bool worldLanguages = false;
+        public bool precipitationContours = false;
         public bool moon = true;
         public bool hud = true;
+    }
+
+    public class LayerGroupDef
+    {
+        public string TitleKey;
+        public string[] Keys;
+        public LayerGroupDef(string titleKey, params string[] keys)
+        {
+            TitleKey = titleKey;
+            Keys = keys;
+        }
+    }
+
+    public static class LayerCatalog
+    {
+        public static readonly LayerGroupDef[] Groups = new[]
+        {
+            new LayerGroupDef("cat.base", "dayNight", "cityLights", "riversAndMountains", "geoLabels", "graticule"),
+            new LayerGroupDef("cat.weather", "temperature", "windParticles", "cloudsAndRain", "precipitationContours", "aurora", "moon", "hud"),
+            new LayerGroupDef("cat.live", "iss", "satellites", "flights", "geology", "airQuality"),
+            new LayerGroupDef("cat.ecology", "oceanCurrents", "birdMigration", "wildlife", "minerals", "agricultureAndFishery"),
+            new LayerGroupDef("cat.humanity", "civilizations", "humanGroups", "religions", "worldLanguages", "britishCommonwealth", "worldCuisine"),
+            new LayerGroupDef("cat.economy", "population", "countryGdp", "industries", "subseaAndShipping", "transport", "tourism", "chunyun")
+        };
     }
 
     public class AppConfig
@@ -52,6 +93,8 @@ namespace EarthLiveWallpaper
         public int monitorIndex = -1;
         /// <summary>"wallpaper" (behind desktop icons) or "foreground" (covers desktop icons)</summary>
         public string displayMode = "wallpaper";
+        /// <summary>UI language code (e.g. "en", "zh-CN", "zh-TW", "de", "fr", "es", "ja", "ko", "ar", "ru", ...)</summary>
+        public string language = "en";
         public LayerConfig layers = new LayerConfig();
     }
 
@@ -153,6 +196,7 @@ namespace EarthLiveWallpaper
         private Action _onRefreshWeather;
         private Func<bool> _getStartup;
         private Action<bool> _setStartup;
+        private Action _onLanguageChanged;
 
         public SettingsDialog(
             AppConfig config,
@@ -160,7 +204,8 @@ namespace EarthLiveWallpaper
             Action onMonitorChanged,
             Action onRefreshWeather,
             Func<bool> getStartup,
-            Action<bool> setStartup)
+            Action<bool> setStartup,
+            Action onLanguageChanged)
         {
             _config = config;
             _onChanged = onChanged;
@@ -168,13 +213,16 @@ namespace EarthLiveWallpaper
             _onRefreshWeather = onRefreshWeather;
             _getStartup = getStartup;
             _setStartup = setStartup;
+            _onLanguageChanged = onLanguageChanged;
 
-            Text = "地球动态壁纸 - 后台设置";
+            Text = T("win.title");
             StartPosition = FormStartPosition.CenterScreen;
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;
             MinimizeBox = false;
-            Size = new Size(470, 735);
+            TopMost = true;
+            RightToLeft = I18n.IsRtl(_config.language) ? RightToLeft.Yes : RightToLeft.No;
+            Size = new Size(576, 920);
             BackColor = Color.FromArgb(15, 23, 42);
             ForeColor = Color.FromArgb(241, 245, 249);
             Font = new Font("Microsoft YaHei UI", 9.5f);
@@ -182,17 +230,56 @@ namespace EarthLiveWallpaper
             BuildUI();
         }
 
+        private string T(string key)
+        {
+            return I18n.T(_config.language, key);
+        }
+
         private void BuildUI()
         {
             int y = 16;
 
-            // 1. Monitor Selection
-            AddSectionHeader("显示器设置", ref y);
-            Label lblMon = new Label { Text = "目标显示器：", Location = new Point(20, y + 4), AutoSize = true };
+            // 1. Language & Monitor Selection
+            AddSectionHeader(T("sec.display"), ref y);
+
+            Label lblLang = new Label { Text = T("lbl.language"), Location = new Point(20, y + 4), AutoSize = true, UseMnemonic = false };
+            ComboBox cbLang = new ComboBox
+            {
+                Location = new Point(176, y),
+                Width = 360,
+                DropDownStyle = ComboBoxStyle.DropDownList
+            };
+            int selectedLangIdx = 0;
+            for (int i = 0; i < I18n.Languages.Length; i++)
+            {
+                cbLang.Items.Add(I18n.Languages[i].NativeName);
+                if (string.Equals(I18n.Languages[i].Code, _config.language, StringComparison.OrdinalIgnoreCase))
+                {
+                    selectedLangIdx = i;
+                }
+            }
+            cbLang.SelectedIndex = selectedLangIdx;
+            cbLang.SelectedIndexChanged += (s, e) =>
+            {
+                if (cbLang.SelectedIndex >= 0 && cbLang.SelectedIndex < I18n.Languages.Length)
+                {
+                    string nextLang = I18n.Languages[cbLang.SelectedIndex].Code;
+                    if (!string.Equals(_config.language, nextLang, StringComparison.OrdinalIgnoreCase))
+                    {
+                        _config.language = nextLang;
+                        _onLanguageChanged();
+                    }
+                }
+            };
+            Controls.Add(lblLang);
+            Controls.Add(cbLang);
+            y += 34;
+
+            Label lblMon = new Label { Text = T("lbl.monitor"), Location = new Point(20, y + 4), AutoSize = true, UseMnemonic = false };
             ComboBox cbMon = new ComboBox
             {
-                Location = new Point(125, y),
-                Width = 310,
+                Location = new Point(176, y),
+                Width = 360,
                 DropDownStyle = ComboBoxStyle.DropDownList
             };
             var screens = Screen.AllScreens;
@@ -200,14 +287,14 @@ namespace EarthLiveWallpaper
             for (int i = 0; i < screens.Length; i++)
             {
                 var sc = screens[i];
-                string tag = sc.Primary ? "主显示器" : "扩展显示器";
-                cbMon.Items.Add(string.Format("显示器 {0} ({1} · {2}×{3})", i + 1, tag, sc.Bounds.Width, sc.Bounds.Height));
+                string tag = sc.Primary ? T("mon.primary") : T("mon.ext");
+                cbMon.Items.Add(string.Format(T("mon.fmt"), i + 1, tag, sc.Bounds.Width, sc.Bounds.Height));
                 if (_config.monitorIndex == i || (_config.monitorIndex == -1 && sc.Primary))
                 {
                     selectedMonCombo = i;
                 }
             }
-            cbMon.Items.Add("跨越所有显示器平铺");
+            cbMon.Items.Add(T("mon.span"));
             if (_config.monitorIndex == -2) selectedMonCombo = screens.Length;
             cbMon.SelectedIndex = selectedMonCombo;
             cbMon.SelectedIndexChanged += (s, e) =>
@@ -220,14 +307,14 @@ namespace EarthLiveWallpaper
             Controls.Add(cbMon);
             y += 34;
 
-            Label lblDisp = new Label { Text = "显示层级：", Location = new Point(20, y + 4), AutoSize = true };
+            Label lblDisp = new Label { Text = T("lbl.dispMode"), Location = new Point(20, y + 4), AutoSize = true, UseMnemonic = false };
             ComboBox cbDisp = new ComboBox
             {
-                Location = new Point(125, y),
-                Width = 310,
+                Location = new Point(176, y),
+                Width = 360,
                 DropDownStyle = ComboBoxStyle.DropDownList
             };
-            cbDisp.Items.AddRange(new object[] { "桌面壁纸模式（显示在桌面图标下方）", "前端显示模式（遮盖桌面图标）" });
+            cbDisp.Items.AddRange(new object[] { T("opt.wallpaper"), T("opt.foreground") });
             cbDisp.SelectedIndex = _config.displayMode == "foreground" ? 1 : 0;
             cbDisp.SelectedIndexChanged += (s, e) =>
             {
@@ -240,15 +327,15 @@ namespace EarthLiveWallpaper
             y += 38;
 
             // 2. View & Rotation
-            AddSectionHeader("地球视角与旋转", ref y);
-            Label lblMode = new Label { Text = "运行模式：", Location = new Point(20, y + 4), AutoSize = true };
+            AddSectionHeader(T("sec.view"), ref y);
+            Label lblMode = new Label { Text = T("lbl.mode"), Location = new Point(20, y + 4), AutoSize = true, UseMnemonic = false };
             ComboBox cbMode = new ComboBox
             {
-                Location = new Point(125, y),
-                Width = 310,
+                Location = new Point(176, y),
+                Width = 360,
                 DropDownStyle = ComboBoxStyle.DropDownList
             };
-            cbMode.Items.AddRange(new object[] { "锁定所选时区居中（仅昼夜变化）", "地球仪自动旋转" });
+            cbMode.Items.AddRange(new object[] { T("opt.fixed"), T("opt.rotate") });
             cbMode.SelectedIndex = _config.rotationMode == "rotate" ? 1 : 0;
             cbMode.SelectedIndexChanged += (s, e) =>
             {
@@ -259,29 +346,30 @@ namespace EarthLiveWallpaper
             Controls.Add(cbMode);
             y += 34;
 
-            Label lblTz = new Label { Text = "居中时区：", Location = new Point(20, y + 4), AutoSize = true };
+            Label lblTz = new Label { Text = T("lbl.tz"), Location = new Point(20, y + 4), AutoSize = true, UseMnemonic = false };
             ComboBox cbTz = new ComboBox
             {
-                Location = new Point(125, y),
-                Width = 310,
+                Location = new Point(176, y),
+                Width = 360,
                 DropDownStyle = ComboBoxStyle.DropDownList
             };
+            bool isZhLang = _config.language == "zh-CN" || _config.language == "zh-TW";
             var tzs = new[]
             {
-                new { Offset = 8.0, Label = "东八区 UTC+8", Display = "东八区 UTC+8 (北京/上海)" },
-                new { Offset = 9.0, Label = "东九区 UTC+9", Display = "东九区 UTC+9 (东京/首尔)" },
-                new { Offset = 10.0, Label = "东十区 UTC+10", Display = "东十区 UTC+10 (悉尼)" },
-                new { Offset = 5.5, Label = "东五半区 UTC+5:30", Display = "东五半区 UTC+5:30 (新德里)" },
-                new { Offset = 3.0, Label = "东三区 UTC+3", Display = "东三区 UTC+3 (莫斯科)" },
-                new { Offset = 1.0, Label = "东一区 UTC+1", Display = "东一区 UTC+1 (巴黎/柏林)" },
-                new { Offset = 0.0, Label = "零时区 UTC+0", Display = "零时区 UTC+0 (伦敦)" },
-                new { Offset = -5.0, Label = "西五区 UTC-5", Display = "西五区 UTC-5 (纽约)" },
-                new { Offset = -8.0, Label = "西八区 UTC-8", Display = "西八区 UTC-8 (洛杉矶)" }
+                new { Offset = 8.0, Label = "东八区 UTC+8", Zh = "东八区 UTC+8 (北京/上海)", Intl = "UTC+8 (Beijing / Shanghai)" },
+                new { Offset = 9.0, Label = "东九区 UTC+9", Zh = "东九区 UTC+9 (东京/首尔)", Intl = "UTC+9 (Tokyo / Seoul)" },
+                new { Offset = 10.0, Label = "东十区 UTC+10", Zh = "东十区 UTC+10 (悉尼)", Intl = "UTC+10 (Sydney)" },
+                new { Offset = 5.5, Label = "东五半区 UTC+5:30", Zh = "东五半区 UTC+5:30 (新德里)", Intl = "UTC+5:30 (New Delhi)" },
+                new { Offset = 3.0, Label = "东三区 UTC+3", Zh = "东三区 UTC+3 (莫斯科)", Intl = "UTC+3 (Moscow)" },
+                new { Offset = 1.0, Label = "东一区 UTC+1", Zh = "东一区 UTC+1 (巴黎/柏林)", Intl = "UTC+1 (Paris / Berlin)" },
+                new { Offset = 0.0, Label = "零时区 UTC+0", Zh = "零时区 UTC+0 (伦敦)", Intl = "UTC+0 (London)" },
+                new { Offset = -5.0, Label = "西五区 UTC-5", Zh = "西五区 UTC-5 (纽约)", Intl = "UTC-5 (New York)" },
+                new { Offset = -8.0, Label = "西八区 UTC-8", Zh = "西八区 UTC-8 (洛杉矶)", Intl = "UTC-8 (Los Angeles)" }
             };
             int tzIdx = 0;
             for (int i = 0; i < tzs.Length; i++)
             {
-                cbTz.Items.Add(tzs[i].Display);
+                cbTz.Items.Add(isZhLang ? tzs[i].Zh : tzs[i].Intl);
                 if (Math.Abs(tzs[i].Offset - _config.timezoneOffset) < 0.01) tzIdx = i;
             }
             cbTz.SelectedIndex = tzIdx;
@@ -296,78 +384,101 @@ namespace EarthLiveWallpaper
             Controls.Add(cbTz);
             y += 34;
 
-            AddSliderRow("自转速度", 5, 120, (int)Math.Round(_config.rotationSpeed * 10),
+            AddSliderRow(T("lbl.speed"), 5, 120, (int)Math.Round(_config.rotationSpeed * 10),
                 v => string.Format("{0:0.0}°/s", v / 10.0),
                 v => { _config.rotationSpeed = v / 10.0; _onChanged(); }, ref y);
 
             // 3. Visual Sliders
-            AddSectionHeader("气象与性能调节", ref y);
-            AddSliderRow("温度透明度", 0, 80, (int)Math.Round(_config.temperatureOpacity * 100),
+            AddSectionHeader(T("sec.weather"), ref y);
+            AddSliderRow(T("lbl.tempOp"), 0, 80, (int)Math.Round(_config.temperatureOpacity * 100),
                 v => v + "%",
                 v => { _config.temperatureOpacity = v / 100.0; _onChanged(); }, ref y);
 
-            AddSliderRow("云层浓度", 0, 100, (int)Math.Round(_config.cloudOpacity * 100),
+            AddSliderRow(T("lbl.cloudOp"), 0, 100, (int)Math.Round(_config.cloudOpacity * 100),
                 v => v + "%",
                 v => { _config.cloudOpacity = v / 100.0; _onChanged(); }, ref y);
 
-            AddSliderRow("风场密度", 25, 100, (int)Math.Round(_config.windDensity * 100),
+            AddSliderRow(T("lbl.windDen"), 25, 100, (int)Math.Round(_config.windDensity * 100),
                 v => v + "%",
                 v => { _config.windDensity = v / 100.0; _onChanged(); }, ref y);
 
-            AddSliderRow("帧率上限", 15, 60, _config.fpsLimit,
+            AddSliderRow(T("lbl.fps"), 15, 60, _config.fpsLimit,
                 v => v + " FPS",
                 v => { _config.fpsLimit = v; _onChanged(); }, ref y);
 
-            // 4. Layers Grid (2 columns)
-            AddSectionHeader("图层显示 / 隐藏", ref y);
-            var layerDefs = new[]
+            // 4. Layers Grid (6 Categorized Sections with horizontal divider lines, no scrollbar)
+            AddSectionHeader(T("sec.layers"), ref y);
+            Panel layerPanel = new Panel
             {
-                new { Key = "dayNight", Label = "昼夜更替效果" },
-                new { Key = "cityLights", Label = "夜间城市灯光" },
-                new { Key = "temperature", Label = "实时温度分布图" },
-                new { Key = "windParticles", Label = "大气环流粒子流线" },
-                new { Key = "cloudsAndRain", Label = "云层与降雨效果" },
-                new { Key = "riversAndMountains", Label = "主要山川与河流线" },
-                new { Key = "geoLabels", Label = "山川河流城市标注" },
-                new { Key = "graticule", Label = "经纬线网格" },
-                new { Key = "aurora", Label = "南北极极光" },
-                new { Key = "iss", Label = "空间站 (ISS & 天宫)" },
-                new { Key = "satellites", Label = "实时人造卫星" },
-                new { Key = "flights", Label = "实时民航客机" },
-                new { Key = "geology", Label = "地质脉动 (地震/自然事件)" },
-                new { Key = "oceanCurrents", Label = "全球大洋洋流" },
-                new { Key = "airQuality", Label = "全球空气质量 (AQI)" },
-                new { Key = "migrationAndRoutes", Label = "候鸟迁徙与海运光缆" },
-                new { Key = "moon", Label = "上方实时月相" },
-                new { Key = "hud", Label = "右上角时间农历" }
+                Location = new Point(16, y),
+                Width = 528,
+                AutoScroll = false,
+                BackColor = Color.FromArgb(19, 29, 52),
+                BorderStyle = BorderStyle.FixedSingle
             };
 
-            for (int i = 0; i < layerDefs.Length; i++)
+            int py = 10;
+            for (int g = 0; g < LayerCatalog.Groups.Length; g++)
             {
-                var def = layerDefs[i];
-                int col = i % 2;
-                int row = i / 2;
-                var field = typeof(LayerConfig).GetField(def.Key);
-                CheckBox cb = new CheckBox
+                var grp = LayerCatalog.Groups[g];
+                if (g > 0)
                 {
-                    Text = def.Label,
-                    Location = new Point(22 + col * 215, y + row * 25),
+                    Panel sep = new Panel
+                    {
+                        Location = new Point(10, py + 4),
+                        Size = new Size(506, 1),
+                        BackColor = Color.FromArgb(51, 65, 85)
+                    };
+                    layerPanel.Controls.Add(sep);
+                    py += 12;
+                }
+
+                Label grpLbl = new Label
+                {
+                    Text = T(grp.TitleKey),
+                    UseMnemonic = false,
+                    Location = new Point(10, py),
                     AutoSize = true,
-                    Checked = field != null && (bool)field.GetValue(_config.layers)
+                    ForeColor = Color.FromArgb(147, 197, 253),
+                    Font = new Font("Microsoft YaHei UI", 9.0f, FontStyle.Bold)
                 };
-                cb.CheckedChanged += (s, e) =>
+                layerPanel.Controls.Add(grpLbl);
+                py += 24;
+
+                for (int i = 0; i < grp.Keys.Length; i++)
                 {
-                    if (field != null) field.SetValue(_config.layers, cb.Checked);
-                    _onChanged();
-                };
-                Controls.Add(cb);
+                    string key = grp.Keys[i];
+                    int col = i % 2;
+                    int row = i / 2;
+                    var field = typeof(LayerConfig).GetField(key);
+                    CheckBox cb = new CheckBox
+                    {
+                        Text = T("layer." + key),
+                        UseMnemonic = false,
+                        Location = new Point(12 + col * 256, py + row * 26),
+                        AutoSize = true,
+                        Checked = field != null && (bool)field.GetValue(_config.layers)
+                    };
+                    cb.CheckedChanged += (s, e) =>
+                    {
+                        if (field != null) field.SetValue(_config.layers, cb.Checked);
+                        _onChanged();
+                    };
+                    layerPanel.Controls.Add(cb);
+                }
+
+                int grpRows = (grp.Keys.Length + 1) / 2;
+                py += grpRows * 26 + 8;
             }
-            y += 9 * 25 + 10;
+
+            layerPanel.Height = py + 6;
+            Controls.Add(layerPanel);
+            y += layerPanel.Height + 14;
 
             // 5. Bottom Actions
             CheckBox cbStartup = new CheckBox
             {
-                Text = "开机自动启动",
+                Text = T("tray.startup"),
                 Location = new Point(22, y + 6),
                 AutoSize = true,
                 Checked = _getStartup()
@@ -377,9 +488,9 @@ namespace EarthLiveWallpaper
 
             Button btnRefresh = new Button
             {
-                Text = "立即刷新气象",
-                Location = new Point(215, y + 2),
-                Size = new Size(110, 30),
+                Text = T("btn.refresh"),
+                Location = new Point(286, y + 2),
+                Size = new Size(138, 30),
                 FlatStyle = FlatStyle.Flat,
                 BackColor = Color.FromArgb(14, 116, 144),
                 ForeColor = Color.White
@@ -390,9 +501,9 @@ namespace EarthLiveWallpaper
 
             Button btnClose = new Button
             {
-                Text = "完成",
-                Location = new Point(340, y + 2),
-                Size = new Size(95, 30),
+                Text = T("btn.close"),
+                Location = new Point(434, y + 2),
+                Size = new Size(106, 30),
                 FlatStyle = FlatStyle.Flat,
                 BackColor = Color.FromArgb(51, 65, 85),
                 ForeColor = Color.White
@@ -400,6 +511,8 @@ namespace EarthLiveWallpaper
             btnClose.FlatAppearance.BorderSize = 0;
             btnClose.Click += (s, e) => Close();
             Controls.Add(btnClose);
+
+            ClientSize = new Size(560, y + 46);
         }
 
         private void AddSectionHeader(string title, ref int y)
@@ -407,6 +520,7 @@ namespace EarthLiveWallpaper
             Label lbl = new Label
             {
                 Text = title,
+                UseMnemonic = false,
                 Location = new Point(18, y),
                 AutoSize = true,
                 ForeColor = Color.FromArgb(125, 211, 252),
@@ -420,11 +534,12 @@ namespace EarthLiveWallpaper
             string title, int min, int max, int initial,
             Func<int, string> format, Action<int> onVal, ref int y)
         {
-            Label lbl = new Label { Text = title + "：", Location = new Point(20, y + 4), AutoSize = true };
+            string colon = (_config.language == "zh-CN" || _config.language == "zh-TW") ? "：" : ":";
+            Label lbl = new Label { Text = title + colon, UseMnemonic = false, Location = new Point(20, y + 4), AutoSize = true };
             TrackBar tb = new TrackBar
             {
-                Location = new Point(122, y),
-                Width = 240,
+                Location = new Point(176, y),
+                Width = 272,
                 Minimum = min,
                 Maximum = max,
                 Value = Math.Max(min, Math.Min(max, initial)),
@@ -435,8 +550,8 @@ namespace EarthLiveWallpaper
             Label valLbl = new Label
             {
                 Text = format(tb.Value),
-                Location = new Point(368, y + 4),
-                Width = 72,
+                Location = new Point(456, y + 4),
+                Width = 80,
                 TextAlign = ContentAlignment.MiddleRight,
                 ForeColor = Color.FromArgb(203, 213, 225)
             };
@@ -511,7 +626,7 @@ namespace EarthLiveWallpaper
             {
                 FormBorderStyle = FormBorderStyle.None;
                 StartPosition = FormStartPosition.Manual;
-                Bounds = GetTargetScreenBounds();
+                Bounds = _config.displayMode == "foreground" ? GetTargetWorkingArea() : GetTargetScreenBounds();
             }
 
             _webView = new WebView2();
@@ -537,6 +652,25 @@ namespace EarthLiveWallpaper
                 return screens[_config.monitorIndex].Bounds;
             }
             return Screen.PrimaryScreen.Bounds;
+        }
+
+        private Rectangle GetTargetWorkingArea()
+        {
+            var screens = Screen.AllScreens;
+            if (_config.monitorIndex == -2)
+            {
+                Rectangle union = screens[0].WorkingArea;
+                for (int i = 1; i < screens.Length; i++)
+                {
+                    union = Rectangle.Union(union, screens[i].WorkingArea);
+                }
+                return union;
+            }
+            if (_config.monitorIndex >= 0 && _config.monitorIndex < screens.Length)
+            {
+                return screens[_config.monitorIndex].WorkingArea;
+            }
+            return Screen.PrimaryScreen.WorkingArea;
         }
 
         private Icon CreateGlobeIcon()
@@ -565,10 +699,36 @@ namespace EarthLiveWallpaper
         }
 
         private bool _allowMenuClose;
+        private List<ToolStripMenuItem> _langItems = new List<ToolStripMenuItem>();
+
+        private string T(string key)
+        {
+            return I18n.T(_config.language, key);
+        }
 
         private void SetupTrayIcon()
         {
+            _trayIcon = new NotifyIcon();
+            _trayIcon.Icon = CreateGlobeIcon();
+            _trayIcon.DoubleClick += (s, e) => OpenSettingsDialog();
+            RebuildTrayMenu();
+            _trayIcon.Visible = true;
+        }
+
+        private void RebuildTrayMenu()
+        {
+            if (_trayMenu != null)
+            {
+                _trayMenu.Dispose();
+            }
+            _layerItems.Clear();
+            _tzItems.Clear();
+            _speedItems.Clear();
+            _fpsItems.Clear();
+            _langItems.Clear();
+
             _trayMenu = new ContextMenuStrip();
+            _trayMenu.RightToLeft = I18n.IsRtl(_config.language) ? RightToLeft.Yes : RightToLeft.No;
             _trayMenu.Closing += (s, e) =>
             {
                 if (e.CloseReason == ToolStripDropDownCloseReason.ItemClicked && !_allowMenuClose)
@@ -579,7 +739,7 @@ namespace EarthLiveWallpaper
             };
 
             // 0. Open full visual Settings Panel (also triggered by double-clicking tray icon)
-            ToolStripMenuItem miOpenSettings = new ToolStripMenuItem("打开后台设置面板...", null, (s, e) =>
+            ToolStripMenuItem miOpenSettings = new ToolStripMenuItem(T("tray.openSettings"), null, (s, e) =>
             {
                 _allowMenuClose = true;
                 _trayMenu.Close();
@@ -588,23 +748,44 @@ namespace EarthLiveWallpaper
             miOpenSettings.Font = new Font(miOpenSettings.Font, FontStyle.Bold);
             _trayMenu.Items.Add(miOpenSettings);
 
+            // 0b. Language selector submenu (20 languages)
+            ToolStripMenuItem langMenu = new ToolStripMenuItem(T("tray.language"));
+            foreach (var l in I18n.Languages)
+            {
+                var capturedLang = l;
+                ToolStripMenuItem item = new ToolStripMenuItem(capturedLang.NativeName, null, (s, e) =>
+                {
+                    _allowMenuClose = true;
+                    _trayMenu.Close();
+                    if (!string.Equals(_config.language, capturedLang.Code, StringComparison.OrdinalIgnoreCase))
+                    {
+                        _config.language = capturedLang.Code;
+                        OnLanguageChanged();
+                    }
+                });
+                item.Tag = capturedLang.Code;
+                _langItems.Add(item);
+                langMenu.DropDownItems.Add(item);
+            }
+            _trayMenu.Items.Add(langMenu);
+
             // 1. Monitor Selection submenu (refreshed dynamically when opened)
-            _miMonitorMenu = new ToolStripMenuItem("切换显示器");
+            _miMonitorMenu = new ToolStripMenuItem(T("tray.monitor"));
             KeepSubMenuOpen(_miMonitorMenu);
             _miMonitorMenu.DropDownOpening += (s, e) => PopulateMonitorMenu();
             PopulateMonitorMenu();
             _trayMenu.Items.Add(_miMonitorMenu);
 
             // 1b. Display Layer Mode (Wallpaper behind icons vs Foreground covering icons)
-            ToolStripMenuItem dispMenu = new ToolStripMenuItem("显示层级模式");
+            ToolStripMenuItem dispMenu = new ToolStripMenuItem(T("tray.dispMode"));
             KeepSubMenuOpen(dispMenu);
-            _miDispWallpaper = new ToolStripMenuItem("桌面壁纸模式（图标下方）", null, (s, e) =>
+            _miDispWallpaper = new ToolStripMenuItem(T("tray.dispWallpaper"), null, (s, e) =>
             {
                 _config.displayMode = "wallpaper";
                 ApplyDisplayModeAndMonitor();
                 SaveAndPushConfig();
             });
-            _miDispForeground = new ToolStripMenuItem("前端显示模式（遮盖桌面图标）", null, (s, e) =>
+            _miDispForeground = new ToolStripMenuItem(T("tray.dispForeground"), null, (s, e) =>
             {
                 _config.displayMode = "foreground";
                 ApplyDisplayModeAndMonitor();
@@ -617,12 +798,12 @@ namespace EarthLiveWallpaper
             _trayMenu.Items.Add(new ToolStripSeparator());
 
             // 2. Rotation Mode
-            _miModeFixed = new ToolStripMenuItem("锁定所选时区居中", null, (s, e) =>
+            _miModeFixed = new ToolStripMenuItem(T("tray.modeFixed"), null, (s, e) =>
             {
                 _config.rotationMode = "fixed";
                 SaveAndPushConfig();
             });
-            _miModeRotate = new ToolStripMenuItem("地球仪自动旋转", null, (s, e) =>
+            _miModeRotate = new ToolStripMenuItem(T("tray.modeRotate"), null, (s, e) =>
             {
                 _config.rotationMode = "rotate";
                 SaveAndPushConfig();
@@ -631,10 +812,10 @@ namespace EarthLiveWallpaper
             _trayMenu.Items.Add(_miModeRotate);
 
             // Speed submenu
-            ToolStripMenuItem speedMenu = new ToolStripMenuItem("旋转速度");
+            ToolStripMenuItem speedMenu = new ToolStripMenuItem(T("tray.speed"));
             KeepSubMenuOpen(speedMenu);
             double[] speeds = { 1.0, 2.5, 5.0, 10.0 };
-            string[] speedNames = { "极慢 (1.0°/s)", "缓慢 (2.5°/s)", "适中 (5.0°/s)", "较快 (10.0°/s)" };
+            string[] speedNames = { "1.0°/s", "2.5°/s", "5.0°/s", "10.0°/s" };
             for (int i = 0; i < speeds.Length; i++)
             {
                 double sp = speeds[i];
@@ -651,24 +832,30 @@ namespace EarthLiveWallpaper
             _trayMenu.Items.Add(speedMenu);
 
             // 3. Timezone submenu
-            ToolStripMenuItem tzMenu = new ToolStripMenuItem("切换居中时区");
+            ToolStripMenuItem tzMenu = new ToolStripMenuItem(T("tray.tz"));
             KeepSubMenuOpen(tzMenu);
             var timezones = new[]
             {
-                new { Offset = 8.0, Label = "东八区 UTC+8", Display = "东八区 UTC+8 (北京/上海)" },
-                new { Offset = 9.0, Label = "东九区 UTC+9", Display = "东九区 UTC+9 (东京/首尔)" },
-                new { Offset = 10.0, Label = "东十区 UTC+10", Display = "东十区 UTC+10 (悉尼)" },
-                new { Offset = 5.5, Label = "东五半区 UTC+5:30", Display = "东五半区 UTC+5:30 (新德里)" },
-                new { Offset = 3.0, Label = "东三区 UTC+3", Display = "东三区 UTC+3 (莫斯科)" },
-                new { Offset = 1.0, Label = "东一区 UTC+1", Display = "东一区 UTC+1 (巴黎/柏林)" },
-                new { Offset = 0.0, Label = "零时区 UTC+0", Display = "零时区 UTC+0 (伦敦)" },
-                new { Offset = -5.0, Label = "西五区 UTC-5", Display = "西五区 UTC-5 (纽约)" },
-                new { Offset = -8.0, Label = "西八区 UTC-8", Display = "西八区 UTC-8 (洛杉矶)" }
+                new { Offset = 8.0, Label = "东八区 UTC+8", Display = "UTC+8 (Beijing / Shanghai)" },
+                new { Offset = 9.0, Label = "东九区 UTC+9", Display = "UTC+9 (Tokyo / Seoul)" },
+                new { Offset = 10.0, Label = "东十区 UTC+10", Display = "UTC+10 (Sydney)" },
+                new { Offset = 5.5, Label = "东五半区 UTC+5:30", Display = "UTC+5:30 (New Delhi)" },
+                new { Offset = 3.0, Label = "东三区 UTC+3", Display = "UTC+3 (Moscow)" },
+                new { Offset = 1.0, Label = "东一区 UTC+1", Display = "UTC+1 (Paris / Berlin)" },
+                new { Offset = 0.0, Label = "零时区 UTC+0", Display = "UTC+0 (London)" },
+                new { Offset = -5.0, Label = "西五区 UTC-5", Display = "UTC-5 (New York)" },
+                new { Offset = -8.0, Label = "西八区 UTC-8", Display = "UTC-8 (Los Angeles)" }
             };
-            foreach (var tz in timezones)
+            bool isZh = _config.language == "zh-CN" || _config.language == "zh-TW";
+            string[] zhDisplays = {
+                "东八区 UTC+8 (北京/上海)", "东九区 UTC+9 (东京/首尔)", "东十区 UTC+10 (悉尼)",
+                "东五半区 UTC+5:30 (新德里)", "东三区 UTC+3 (莫斯科)", "东一区 UTC+1 (巴黎/柏林)",
+                "零时区 UTC+0 (伦敦)", "西五区 UTC-5 (纽约)", "西八区 UTC-8 (洛杉矶)"
+            };
+            for (int i = 0; i < timezones.Length; i++)
             {
-                var captured = tz;
-                ToolStripMenuItem item = new ToolStripMenuItem(captured.Display, null, (s, e) =>
+                var captured = timezones[i];
+                ToolStripMenuItem item = new ToolStripMenuItem(isZh ? zhDisplays[i] : captured.Display, null, (s, e) =>
                 {
                     _config.timezoneOffset = captured.Offset;
                     _config.timezoneLabel = captured.Label;
@@ -683,29 +870,26 @@ namespace EarthLiveWallpaper
 
             _trayMenu.Items.Add(new ToolStripSeparator());
 
-            // 4. Layers submenu
-            ToolStripMenuItem layerMenu = new ToolStripMenuItem("图层显示 / 隐藏");
+            // 4. Layers submenu (grouped into 6 categories separated by ToolStripSeparator lines)
+            ToolStripMenuItem layerMenu = new ToolStripMenuItem(T("tray.layers"));
             KeepSubMenuOpen(layerMenu);
-            AddLayerToggle(layerMenu, "dayNight", "昼夜更替效果");
-            AddLayerToggle(layerMenu, "cityLights", "夜间城市灯光");
-            AddLayerToggle(layerMenu, "temperature", "实时温度分布图");
-            AddLayerToggle(layerMenu, "windParticles", "大气环流粒子流线");
-            AddLayerToggle(layerMenu, "cloudsAndRain", "云层与降雨效果");
-            AddLayerToggle(layerMenu, "riversAndMountains", "主要山川与河流线");
-            AddLayerToggle(layerMenu, "geoLabels", "山川河流城市标注");
-            AddLayerToggle(layerMenu, "graticule", "经纬线网格");
-            AddLayerToggle(layerMenu, "aurora", "南北极极光");
-            AddLayerToggle(layerMenu, "iss", "空间站轨道 (ISS & 天宫)");
-            AddLayerToggle(layerMenu, "satellites", "实时人造卫星 (北斗/GPS/气象/星链)");
-            AddLayerToggle(layerMenu, "flights", "实时民航客机");
-            AddLayerToggle(layerMenu, "geology", "实时地震/板块/自然事件");
-            AddLayerToggle(layerMenu, "oceanCurrents", "全球大洋洋流");
-            AddLayerToggle(layerMenu, "airQuality", "全球实时空气质量 (AQI/PM2.5)");
-            AddLayerToggle(layerMenu, "migrationAndRoutes", "候鸟迁徙与海运/海底光缆");
-            AddLayerToggle(layerMenu, "moon", "上方实时月相");
-            AddLayerToggle(layerMenu, "hud", "右上角时间与农历");
+            for (int g = 0; g < LayerCatalog.Groups.Length; g++)
+            {
+                var grp = LayerCatalog.Groups[g];
+                if (g > 0)
+                {
+                    layerMenu.DropDownItems.Add(new ToolStripSeparator());
+                }
+                ToolStripMenuItem grpHeader = new ToolStripMenuItem("— " + T(grp.TitleKey) + " —");
+                grpHeader.Enabled = false;
+                layerMenu.DropDownItems.Add(grpHeader);
+                foreach (string key in grp.Keys)
+                {
+                    AddLayerToggle(layerMenu, key, T("layer." + key));
+                }
+            }
             layerMenu.DropDownItems.Add(new ToolStripSeparator());
-            layerMenu.DropDownItems.Add(new ToolStripMenuItem("全部图层开启", null, (s, e) =>
+            layerMenu.DropDownItems.Add(new ToolStripMenuItem(T("tray.allOn"), null, (s, e) =>
             {
                 _config.layers = new LayerConfig();
                 _config.layers.satellites = true;
@@ -713,10 +897,27 @@ namespace EarthLiveWallpaper
                 _config.layers.geology = true;
                 _config.layers.oceanCurrents = true;
                 _config.layers.airQuality = true;
-                _config.layers.migrationAndRoutes = true;
+                _config.layers.birdMigration = true;
+                _config.layers.subseaAndShipping = true;
+                _config.layers.population = true;
+                _config.layers.wildlife = true;
+                _config.layers.countryGdp = true;
+                _config.layers.minerals = true;
+                _config.layers.agricultureAndFishery = true;
+                _config.layers.civilizations = true;
+                _config.layers.humanGroups = true;
+                _config.layers.religions = true;
+                _config.layers.industries = true;
+                _config.layers.tourism = true;
+                _config.layers.chunyun = true;
+                _config.layers.worldCuisine = true;
+                _config.layers.transport = true;
+                _config.layers.britishCommonwealth = true;
+                _config.layers.worldLanguages = true;
+                _config.layers.precipitationContours = true;
                 SaveAndPushConfig();
             }));
-            layerMenu.DropDownItems.Add(new ToolStripMenuItem("纯净地理昼夜预设", null, (s, e) =>
+            layerMenu.DropDownItems.Add(new ToolStripMenuItem(T("tray.cleanPreset"), null, (s, e) =>
             {
                 _config.layers.dayNight = true;
                 _config.layers.cityLights = true;
@@ -733,7 +934,24 @@ namespace EarthLiveWallpaper
                 _config.layers.geology = false;
                 _config.layers.oceanCurrents = false;
                 _config.layers.airQuality = false;
-                _config.layers.migrationAndRoutes = false;
+                _config.layers.birdMigration = false;
+                _config.layers.subseaAndShipping = false;
+                _config.layers.population = false;
+                _config.layers.wildlife = false;
+                _config.layers.countryGdp = false;
+                _config.layers.minerals = false;
+                _config.layers.agricultureAndFishery = false;
+                _config.layers.civilizations = false;
+                _config.layers.humanGroups = false;
+                _config.layers.religions = false;
+                _config.layers.industries = false;
+                _config.layers.tourism = false;
+                _config.layers.chunyun = false;
+                _config.layers.worldCuisine = false;
+                _config.layers.transport = false;
+                _config.layers.britishCommonwealth = false;
+                _config.layers.worldLanguages = false;
+                _config.layers.precipitationContours = false;
                 _config.layers.moon = true;
                 _config.layers.hud = true;
                 SaveAndPushConfig();
@@ -741,10 +959,10 @@ namespace EarthLiveWallpaper
             _trayMenu.Items.Add(layerMenu);
 
             // 5. FPS Limit
-            ToolStripMenuItem fpsMenu = new ToolStripMenuItem("帧率上限 (节能)");
+            ToolStripMenuItem fpsMenu = new ToolStripMenuItem(T("tray.fps"));
             KeepSubMenuOpen(fpsMenu);
             int[] fpsList = { 20, 30, 60 };
-            string[] fpsLabels = { "20 FPS (极致省电)", "30 FPS (推荐平衡)", "60 FPS (极致丝滑)" };
+            string[] fpsLabels = { "20 FPS", "30 FPS", "60 FPS" };
             for (int i = 0; i < fpsList.Length; i++)
             {
                 int f = fpsList[i];
@@ -762,9 +980,9 @@ namespace EarthLiveWallpaper
             _trayMenu.Items.Add(new ToolStripSeparator());
 
             // 6. Actions
-            _trayMenu.Items.Add(new ToolStripMenuItem("立即刷新实时气象", null, (s, e) => TriggerWeatherRefresh()));
+            _trayMenu.Items.Add(new ToolStripMenuItem(T("tray.refreshWeather"), null, (s, e) => TriggerWeatherRefresh()));
 
-            _miManualPause = new ToolStripMenuItem("暂停渲染", null, (s, e) =>
+            _miManualPause = new ToolStripMenuItem(T("tray.pause"), null, (s, e) =>
             {
                 _manualPaused = !_manualPaused;
                 SyncPauseState();
@@ -772,7 +990,7 @@ namespace EarthLiveWallpaper
             });
             _trayMenu.Items.Add(_miManualPause);
 
-            _miStartup = new ToolStripMenuItem("开机自动启动", null, (s, e) =>
+            _miStartup = new ToolStripMenuItem(T("tray.startup"), null, (s, e) =>
             {
                 SetStartup(!IsStartupEnabled());
                 SyncMenuChecks();
@@ -781,21 +999,37 @@ namespace EarthLiveWallpaper
 
             _trayMenu.Items.Add(new ToolStripSeparator());
 
-            _trayMenu.Items.Add(new ToolStripMenuItem("退出并恢复原桌面", null, (s, e) =>
+            _trayMenu.Items.Add(new ToolStripMenuItem(T("tray.exit"), null, (s, e) =>
             {
                 _allowMenuClose = true;
                 _trayMenu.Close();
                 Close();
             }));
 
-            _trayIcon = new NotifyIcon();
-            _trayIcon.Icon = CreateGlobeIcon();
-            _trayIcon.Text = "地球昼夜实时动态壁纸（双击打开设置）";
+            string tip = T("tray.tooltip");
+            if (tip.Length > 60) tip = tip.Substring(0, 60);
+            _trayIcon.Text = tip;
             _trayIcon.ContextMenuStrip = _trayMenu;
-            _trayIcon.DoubleClick += (s, e) => OpenSettingsDialog();
-            _trayIcon.Visible = true;
 
             SyncMenuChecks();
+        }
+
+        private void OnLanguageChanged()
+        {
+            RebuildTrayMenu();
+            SaveAndPushConfig();
+            if (_settingsDialog != null && !_settingsDialog.IsDisposed)
+            {
+                Point prevLoc = _settingsDialog.Location;
+                _settingsDialog.Close();
+                _settingsDialog = null;
+                OpenSettingsDialog();
+                if (_settingsDialog != null)
+                {
+                    _settingsDialog.StartPosition = FormStartPosition.Manual;
+                    _settingsDialog.Location = prevLoc;
+                }
+            }
         }
 
         private void KeepSubMenuOpen(ToolStripMenuItem menuItem)
@@ -817,8 +1051,8 @@ namespace EarthLiveWallpaper
             {
                 int idx = i;
                 var sc = screens[i];
-                string tag = sc.Primary ? "主屏" : "扩展屏";
-                string text = string.Format("显示器 {0} ({1} · {2}×{3})", i + 1, tag, sc.Bounds.Width, sc.Bounds.Height);
+                string tag = sc.Primary ? T("mon.primary") : T("mon.ext");
+                string text = string.Format(T("mon.fmt"), i + 1, tag, sc.Bounds.Width, sc.Bounds.Height);
                 ToolStripMenuItem item = new ToolStripMenuItem(text, null, (s, e) =>
                 {
                     _config.monitorIndex = idx;
@@ -830,7 +1064,7 @@ namespace EarthLiveWallpaper
             }
 
             _miMonitorMenu.DropDownItems.Add(new ToolStripSeparator());
-            ToolStripMenuItem spanItem = new ToolStripMenuItem("跨越所有显示器平铺", null, (s, e) =>
+            ToolStripMenuItem spanItem = new ToolStripMenuItem(T("mon.span"), null, (s, e) =>
             {
                 _config.monitorIndex = -2;
                 ApplyDisplayModeAndMonitor();
@@ -853,7 +1087,8 @@ namespace EarthLiveWallpaper
                 () => ApplyDisplayModeAndMonitor(),
                 () => TriggerWeatherRefresh(),
                 () => IsStartupEnabled(),
-                (enabled) => { SetStartup(enabled); SyncMenuChecks(); });
+                (enabled) => { SetStartup(enabled); SyncMenuChecks(); },
+                () => OnLanguageChanged());
             _settingsDialog.Show();
             _settingsDialog.Activate();
         }
@@ -910,6 +1145,9 @@ namespace EarthLiveWallpaper
 
             foreach (var kv in _layerItems)
                 kv.Value.Checked = GetLayerValue(kv.Key);
+
+            foreach (var item in _langItems)
+                item.Checked = string.Equals((string)item.Tag, _config.language, StringComparison.OrdinalIgnoreCase);
         }
 
         private async void OnFormLoad(object sender, EventArgs e)
@@ -941,6 +1179,21 @@ namespace EarthLiveWallpaper
 
                 _webView.CoreWebView2.WebMessageReceived += (s, args) =>
                 {
+                    string msg = "";
+                    try { msg = args.TryGetWebMessageAsString(); } catch { }
+                    if (msg == "contextmenu")
+                    {
+                        if ((_config.displayMode == "foreground" || _windowedPreview) && _trayMenu != null)
+                        {
+                            BeginInvoke((Action)(() =>
+                            {
+                                Activate();
+                                _trayMenu.Show(Cursor.Position);
+                            }));
+                        }
+                        return;
+                    }
+
                     _webReady = true;
                     PushConfigToWeb();
                     if (_config.layers.flights)
@@ -969,7 +1222,7 @@ namespace EarthLiveWallpaper
 
             // Background native flight fetcher (bypasses browser CORS restrictions cleanly)
             _flightTimer = new Timer();
-            _flightTimer.Interval = 90000; // Refresh live ADS-B flights every 90 seconds
+            _flightTimer.Interval = 180000; // Refresh global live ADS-B flights every 3 minutes to save resources
             _flightTimer.Tick += (s, args) =>
             {
                 if (_config.layers.flights && !_config.paused)
@@ -990,38 +1243,20 @@ namespace EarthLiveWallpaper
                 try
                 {
                     ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072; // TLS 1.2
-                    var hubs = new double[][]
-                    {
-                        new double[] { 35.0, 116.0 },  // North/East China
-                        new double[] { 23.0, 114.0 },  // South China / HK / Taiwan
-                        new double[] { 30.5, 104.0 },  // West China
-                        new double[] { 35.7, 139.7 },  // Japan / Korea
-                        new double[] { 13.7, 100.5 },  // Southeast Asia
-                        new double[] { -33.8, 151.2 }, // Australia
-                        new double[] { 25.2, 55.3 },   // Middle East / India
-                        new double[] { 50.1, 8.7 },    // Central Europe
-                        new double[] { 51.5, -0.1 },   // UK / West Europe
-                        new double[] { 40.7, -74.0 },  // US East
-                        new double[] { 34.0, -118.2 }, // US West
-                        new double[] { -23.5, -46.6 }  // South America
-                    };
-
-                    var seen = new HashSet<string>();
-                    var collected = new List<Dictionary<string, object>>();
+                    var mergedByIcao = new Dictionary<string, Dictionary<string, object>>(StringComparer.OrdinalIgnoreCase);
                     var syncLock = new object();
+                    bool hasOpenSky = false;
 
-                    Parallel.ForEach(hubs, new ParallelOptions { MaxDegreeOfParallelism = 6 }, hub =>
+                    // 1. Primary Global Source: OpenSky Network (all airborne flights worldwide)
+                    Task tOpenSky = Task.Run(() =>
                     {
                         try
                         {
-                            string url = string.Format(
-                                System.Globalization.CultureInfo.InvariantCulture,
-                                "https://api.adsb.lol/v2/point/{0:0.0}/{1:0.0}/250",
-                                hub[0], hub[1]);
-                            HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
-                            req.Timeout = 9000;
-                            req.ReadWriteTimeout = 9000;
+                            HttpWebRequest req = (HttpWebRequest)WebRequest.Create("https://opensky-network.org/api/states/all");
+                            req.Timeout = 15000;
+                            req.ReadWriteTimeout = 15000;
                             req.UserAgent = "EarthLiveWallpaper/1.0";
+                            req.AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate;
 
                             string body;
                             using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
@@ -1030,59 +1265,58 @@ namespace EarthLiveWallpaper
                                 body = sr.ReadToEnd();
                             }
 
-                            var ser = new JavaScriptSerializer { MaxJsonLength = 8 * 1024 * 1024 };
+                            var ser = new JavaScriptSerializer { MaxJsonLength = 32 * 1024 * 1024 };
                             var root = ser.DeserializeObject(body) as Dictionary<string, object>;
-                            if (root == null || !root.ContainsKey("ac")) return;
-                            var acArr = root["ac"] as object[];
-                            if (acArr == null) return;
+                            if (root == null || !root.ContainsKey("states")) return;
+                            var states = root["states"] as object[];
+                            if (states == null) return;
 
-                            var localBatch = new List<Dictionary<string, object>>();
-                            foreach (var obj in acArr)
+                            var localList = new List<Dictionary<string, object>>();
+                            foreach (var rowObj in states)
                             {
-                                var item = obj as Dictionary<string, object>;
-                                if (item == null) continue;
-                                if (!item.ContainsKey("hex") || !item.ContainsKey("lat") || !item.ContainsKey("lon")) continue;
+                                var row = rowObj as object[];
+                                if (row == null || row.Length < 11) continue;
 
-                                string hex = Convert.ToString(item["hex"]);
-                                if (string.IsNullOrEmpty(hex)) continue;
+                                bool onGround = row[8] is bool && (bool)row[8];
+                                if (onGround) continue;
 
-                                double lat, lon;
-                                if (!TryToDouble(item["lat"], out lat) || !TryToDouble(item["lon"], out lon)) continue;
+                                double lon, lat;
+                                if (!TryToDouble(row[5], out lon) || !TryToDouble(row[6], out lat)) continue;
 
-                                double altFt = 0;
-                                if (item.ContainsKey("alt_baro")) TryToDouble(item["alt_baro"], out altFt);
-                                if (altFt < 3500) continue; // Airborne cruising flights only
+                                double altM = 0;
+                                if (!TryToDouble(row[7], out altM) && row.Length > 13) TryToDouble(row[13], out altM);
+                                double velMs = 0;
+                                TryToDouble(row[9], out velMs);
+                                if (altM < 600 || velMs < 70) continue;
 
-                                double gsKnots = 0;
-                                if (item.ContainsKey("gs")) TryToDouble(item["gs"], out gsKnots);
-                                if (gsKnots < 150) continue;
+                                string icao = Convert.ToString(row[0] ?? "").Trim().ToLowerInvariant();
+                                string callsign = Convert.ToString(row[1] ?? "").Trim();
+                                if (string.IsNullOrEmpty(icao) || string.IsNullOrEmpty(callsign)) continue;
 
-                                double track = 0;
-                                if (item.ContainsKey("track")) TryToDouble(item["track"], out track);
-
-                                string callsign = item.ContainsKey("flight") ? Convert.ToString(item["flight"]).Trim() : "";
-                                if (string.IsNullOrEmpty(callsign)) callsign = hex.ToUpperInvariant();
+                                double heading = 0;
+                                TryToDouble(row[10], out heading);
 
                                 var plane = new Dictionary<string, object>();
-                                plane["icao24"] = hex;
+                                plane["icao24"] = icao;
                                 plane["callsign"] = callsign;
-                                plane["country"] = "";
-                                plane["lat"] = lat;
-                                plane["lon"] = lon;
-                                plane["altitudeM"] = Math.Round(altFt * 0.3048);
-                                plane["velocityMs"] = Math.Round(gsKnots * 0.514444, 1);
-                                plane["headingDeg"] = Math.Round(track, 1);
-                                localBatch.Add(plane);
+                                plane["country"] = Convert.ToString(row[2] ?? "").Trim();
+                                plane["lat"] = Math.Round(lat, 4);
+                                plane["lon"] = Math.Round(lon, 4);
+                                plane["altitudeM"] = Math.Round(altM, 0);
+                                plane["velocityMs"] = Math.Round(velMs, 1);
+                                plane["headingDeg"] = Math.Round(heading, 1);
+                                localList.Add(plane);
                             }
 
-                            lock (syncLock)
+                            if (localList.Count > 0)
                             {
-                                foreach (var plane in localBatch)
+                                lock (syncLock)
                                 {
-                                    string hex = (string)plane["icao24"];
-                                    if (seen.Add(hex) && collected.Count < 1400)
+                                    hasOpenSky = true;
+                                    foreach (var p in localList)
                                     {
-                                        collected.Add(plane);
+                                        string key = (string)p["icao24"];
+                                        if (!mergedByIcao.ContainsKey(key)) mergedByIcao[key] = p;
                                     }
                                 }
                             }
@@ -1090,14 +1324,174 @@ namespace EarthLiveWallpaper
                         catch { }
                     });
 
+                    // 2. Always fuse China & East Asia dense feeder points from ADSB.lol + ADSB.fi
+                    //    (fills domestic China & East Asia airspace gaps and deduplicates by ICAO24)
+                    var supplementUrls = new List<string>
+                    {
+                        // ADSB.lol China & East Asia dense grid (250nm radius each)
+                        "https://api.adsb.lol/v2/point/39.9/116.4/250", // Beijing / Jing-Jin-Ji
+                        "https://api.adsb.lol/v2/point/31.2/121.5/250", // Shanghai / Yangtze Delta
+                        "https://api.adsb.lol/v2/point/23.1/113.3/250", // Guangzhou / Pearl River Delta / HK
+                        "https://api.adsb.lol/v2/point/25.0/121.5/250", // Taiwan Strait
+                        "https://api.adsb.lol/v2/point/30.6/114.3/250", // Wuhan / Central China
+                        "https://api.adsb.lol/v2/point/30.6/104.1/250", // Chengdu / Chongqing
+                        "https://api.adsb.lol/v2/point/34.5/111.5/250", // Xi'an / Zhengzhou
+                        "https://api.adsb.lol/v2/point/42.8/124.5/250", // Shenyang / Harbin / NE China
+                        "https://api.adsb.lol/v2/point/24.5/104.5/250", // Kunming / Nanning / SW China
+                        "https://api.adsb.lol/v2/point/36.5/134.0/250", // Japan / Korea
+                        // ADSB.fi China core hubs
+                        "https://opendata.adsb.fi/api/v2/lat/39.9/lon/116.4/dist/250",
+                        "https://opendata.adsb.fi/api/v2/lat/31.2/lon/121.5/dist/250",
+                        "https://opendata.adsb.fi/api/v2/lat/23.1/lon/113.3/dist/250",
+                        "https://opendata.adsb.fi/api/v2/lat/30.6/lon/104.1/dist/250"
+                    };
+
+                    Action<IEnumerable<string>> fetchAdsbUrls = (urls) =>
+                    {
+                        Parallel.ForEach(urls, new ParallelOptions { MaxDegreeOfParallelism = 6 }, url =>
+                        {
+                            try
+                            {
+                                HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
+                                req.Timeout = 9000;
+                                req.ReadWriteTimeout = 9000;
+                                req.UserAgent = "EarthLiveWallpaper/1.0";
+                                req.AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate;
+
+                                string body;
+                                using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+                                using (StreamReader sr = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
+                                {
+                                    body = sr.ReadToEnd();
+                                }
+
+                                var ser = new JavaScriptSerializer { MaxJsonLength = 8 * 1024 * 1024 };
+                                var root = ser.DeserializeObject(body) as Dictionary<string, object>;
+                                if (root == null) return;
+                                object[] acArr = null;
+                                if (root.ContainsKey("ac")) acArr = root["ac"] as object[];
+                                else if (root.ContainsKey("aircraft")) acArr = root["aircraft"] as object[];
+                                if (acArr == null) return;
+
+                                var localBatch = new List<Dictionary<string, object>>();
+                                foreach (var obj in acArr)
+                                {
+                                    var item = obj as Dictionary<string, object>;
+                                    if (item == null) continue;
+                                    if (!item.ContainsKey("hex") || !item.ContainsKey("lat") || !item.ContainsKey("lon")) continue;
+
+                                    string hex = Convert.ToString(item["hex"]).Trim().ToLowerInvariant();
+                                    if (string.IsNullOrEmpty(hex)) continue;
+
+                                    double lat, lon;
+                                    if (!TryToDouble(item["lat"], out lat) || !TryToDouble(item["lon"], out lon)) continue;
+
+                                    double altFt = 0;
+                                    if (item.ContainsKey("alt_baro")) TryToDouble(item["alt_baro"], out altFt);
+                                    if (altFt < 2000) continue;
+
+                                    double gsKnots = 0;
+                                    if (item.ContainsKey("gs")) TryToDouble(item["gs"], out gsKnots);
+                                    if (gsKnots < 130) continue;
+
+                                    double track = 0;
+                                    if (item.ContainsKey("track")) TryToDouble(item["track"], out track);
+
+                                    string callsign = item.ContainsKey("flight") ? Convert.ToString(item["flight"]).Trim() : "";
+                                    if (string.IsNullOrEmpty(callsign)) callsign = hex.ToUpperInvariant();
+
+                                    var plane = new Dictionary<string, object>();
+                                    plane["icao24"] = hex;
+                                    plane["callsign"] = callsign;
+                                    plane["country"] = "";
+                                    plane["lat"] = Math.Round(lat, 4);
+                                    plane["lon"] = Math.Round(lon, 4);
+                                    plane["altitudeM"] = Math.Round(altFt * 0.3048, 0);
+                                    plane["velocityMs"] = Math.Round(gsKnots * 0.514444, 1);
+                                    plane["headingDeg"] = Math.Round(track, 1);
+                                    localBatch.Add(plane);
+                                }
+
+                                lock (syncLock)
+                                {
+                                    foreach (var plane in localBatch)
+                                    {
+                                        string key = (string)plane["icao24"];
+                                        // Prefer ADSB.lol/fi fresher local coordinates when merging
+                                        if (!mergedByIcao.ContainsKey(key))
+                                        {
+                                            mergedByIcao[key] = plane;
+                                        }
+                                    }
+                                }
+                            }
+                            catch { }
+                        });
+                    };
+
+                    Task tChinaFusion = Task.Run(() => fetchAdsbUrls(supplementUrls));
+                    Task.WaitAll(tOpenSky, tChinaFusion);
+
+                    // 3. If OpenSky failed/rate-limited, also pull global hubs from ADSB.lol so rest of world stays populated
+                    if (!hasOpenSky)
+                    {
+                        var globalFallback = new[]
+                        {
+                            "https://api.adsb.lol/v2/point/13.7/100.5/250",
+                            "https://api.adsb.lol/v2/point/-33.8/151.2/250",
+                            "https://api.adsb.lol/v2/point/25.2/55.3/250",
+                            "https://api.adsb.lol/v2/point/50.1/8.7/250",
+                            "https://api.adsb.lol/v2/point/51.5/-0.1/250",
+                            "https://api.adsb.lol/v2/point/40.7/-74.0/250",
+                            "https://api.adsb.lol/v2/point/34.0/-118.2/250",
+                            "https://api.adsb.lol/v2/point/-23.5/-46.6/250"
+                        };
+                        fetchAdsbUrls(globalFallback);
+                    }
+
+                    // 4. Prioritize keeping 100% of China & East Asia flights without subsampling;
+                    //    cap total global count at 5000 for smooth 30-60 FPS rendering.
+                    var priorityAsia = new List<Dictionary<string, object>>();
+                    var restOfWorld = new List<Dictionary<string, object>>();
+                    foreach (var p in mergedByIcao.Values)
+                    {
+                        double lat = (double)p["lat"];
+                        double lon = (double)p["lon"];
+                        if (lat >= 15.0 && lat <= 54.0 && lon >= 73.0 && lon <= 145.0)
+                        {
+                            priorityAsia.Add(p);
+                        }
+                        else
+                        {
+                            restOfWorld.Add(p);
+                        }
+                    }
+
+                    var collected = new List<Dictionary<string, object>>(priorityAsia);
+                    const int maxTotal = 5000;
+                    int remainingSlots = Math.Max(0, maxTotal - collected.Count);
+                    if (restOfWorld.Count > remainingSlots && remainingSlots > 0)
+                    {
+                        double step = (double)restOfWorld.Count / remainingSlots;
+                        for (int i = 0; i < remainingSlots; i++)
+                        {
+                            collected.Add(restOfWorld[(int)(i * step)]);
+                        }
+                    }
+                    else
+                    {
+                        collected.AddRange(restOfWorld);
+                    }
+
                     if (collected.Count > 0)
                     {
-                        var outSer = new JavaScriptSerializer { MaxJsonLength = 8 * 1024 * 1024 };
+                        var outSer = new JavaScriptSerializer { MaxJsonLength = 16 * 1024 * 1024 };
                         string json = outSer.Serialize(collected);
                         _latestFlightsJson = json;
+                        string tagCopy = hasOpenSky ? "opensky+adsb" : "adsb-lol";
                         if (!IsDisposed && IsHandleCreated)
                         {
-                            BeginInvoke((Action)(() => PushFlightsToWeb(json)));
+                            BeginInvoke((Action)(() => PushFlightsToWeb(json, tagCopy)));
                         }
                     }
                 }
@@ -1121,11 +1515,11 @@ namespace EarthLiveWallpaper
                 System.Globalization.CultureInfo.InvariantCulture, out result);
         }
 
-        private void PushFlightsToWeb(string json)
+        private void PushFlightsToWeb(string json, string source = "opensky")
         {
             if (!_webReady || _webView == null || _webView.CoreWebView2 == null) return;
             _webView.CoreWebView2.ExecuteScriptAsync(
-                "window.receiveLiveFlights && window.receiveLiveFlights(" + json + ", 'adsb-lol');");
+                "window.receiveLiveFlights && window.receiveLiveFlights(" + json + ", '" + source + "');");
         }
 
         private IntPtr _workerW = IntPtr.Zero;
@@ -1151,7 +1545,7 @@ namespace EarthLiveWallpaper
                     }
                 }
 
-                Rectangle target = GetTargetScreenBounds();
+                Rectangle target = GetTargetWorkingArea();
                 FormBorderStyle = FormBorderStyle.None;
                 NativeMethods.SetWindowPos(
                     Handle,

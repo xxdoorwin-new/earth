@@ -222,6 +222,106 @@ body,
   font-variant-numeric: tabular-nums;
 }
 
+/* Floating interactive flight hover tooltip (Foreground mode) */
+#flight-tooltip {
+  position: fixed;
+  z-index: 30;
+  display: none;
+  pointer-events: none;
+  min-width: 225px;
+  max-width: 310px;
+  padding: 10px 13px;
+  border-radius: 12px;
+  background: rgba(8, 15, 32, 0.90);
+  border: 1px solid rgba(56, 189, 248, 0.48);
+  backdrop-filter: blur(12px);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55);
+  font-size: 12px;
+  color: #e2e8f0;
+}
+
+.ft-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.ft-callsign {
+  font-size: 14px;
+  font-weight: 700;
+  color: #fde047;
+  letter-spacing: 0.4px;
+}
+
+.ft-airline {
+  font-size: 11px;
+  color: #93c5fd;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ft-route {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 6px 8px;
+  margin-bottom: 7px;
+  border-radius: 8px;
+  background: rgba(30, 41, 59, 0.72);
+  border: 1px solid rgba(148, 163, 184, 0.18);
+}
+
+.ft-airport {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.ft-airport.dest {
+  text-align: right;
+}
+
+.ft-iata {
+  font-size: 14px;
+  font-weight: 700;
+  color: #f8fafc;
+}
+
+.ft-city {
+  font-size: 10.5px;
+  color: #cbd5e1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 110px;
+}
+
+.ft-arrow {
+  color: #38bdf8;
+  font-weight: 700;
+  font-size: 13px;
+  flex-shrink: 0;
+}
+
+.ft-route-status {
+  font-size: 11px;
+  color: #94a3b8;
+  padding: 4px 0 6px;
+}
+
+.ft-meta {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  color: #94a3b8;
+  font-variant-numeric: tabular-nums;
+}
+
 /* Preview-only floating controls (hidden when running as Windows desktop wallpaper) */
 #preview-controls {
   position: fixed;
