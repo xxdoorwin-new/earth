@@ -159,6 +159,13 @@ namespace EarthLiveWallpaper
         [return: MarshalAs(UnmanagedType.Bool)]
         public static extern bool InvalidateRect(IntPtr hWnd, IntPtr lpRect, bool bErase);
 
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool IsWindow(IntPtr hWnd);
+
+        [DllImport("user32.dll", ExactSpelling = true, CharSet = CharSet.Auto)]
+        public static extern IntPtr GetParent(IntPtr hWnd);
+
         public static IntPtr GetDesktopWorkerW()
         {
             IntPtr progman = FindWindow("Progman", null);
@@ -579,6 +586,7 @@ namespace EarthLiveWallpaper
         private AppConfig _config;
         private SettingsDialog _settingsDialog;
         private bool _windowedPreview;
+        private bool _isAutoStart;
         private bool _webReady;
         private bool _manualPaused;
         private bool _autoPaused;
@@ -600,10 +608,11 @@ namespace EarthLiveWallpaper
         private const string StartupRegKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
         private const string StartupAppName = "EarthLiveWallpaper";
 
-        public WallpaperForm(string distPath, bool windowedPreview)
+        public WallpaperForm(string distPath, bool windowedPreview, bool isAutoStart = false)
         {
             _distPath = distPath;
             _windowedPreview = windowedPreview;
+            _isAutoStart = isAutoStart;
 
             string appDataDir = Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
@@ -611,6 +620,18 @@ namespace EarthLiveWallpaper
             Directory.CreateDirectory(appDataDir);
             _configPath = Path.Combine(appDataDir, "config.json");
             _config = LoadConfig();
+
+            // Always start in Desktop Wallpaper Mode on Windows boot (--autostart) or if unspecified
+            if (_isAutoStart || string.IsNullOrEmpty(_config.displayMode))
+            {
+                _config.displayMode = "wallpaper";
+            }
+
+            // Upgrade existing startup registry entry to include --autostart automatically
+            if (IsStartupEnabled())
+            {
+                SetStartup(true);
+            }
 
             Text = "Earth Live Wallpaper";
             BackColor = Color.FromArgb(3, 6, 14);
@@ -1217,8 +1238,38 @@ namespace EarthLiveWallpaper
 
             _fullscreenTimer = new Timer();
             _fullscreenTimer.Interval = 2000;
-            _fullscreenTimer.Tick += (s, args) => CheckFullscreenAutoPause();
+            _fullscreenTimer.Tick += (s, args) =>
+            {
+                EnsureWallpaperAttached();
+                CheckFullscreenAutoPause();
+            };
             _fullscreenTimer.Start();
+
+            // On cold Windows boot (--autostart), explorer.exe may finish creating WorkerW a few seconds after login.
+            // Only retry if NOT yet attached to a valid WorkerW, and never interrupt an open menu.
+            if (_isAutoStart && !_windowedPreview && _config.displayMode != "foreground")
+            {
+                Task.Run(async () =>
+                {
+                    int[] delays = { 3000, 5000, 7000 };
+                    foreach (int ms in delays)
+                    {
+                        await Task.Delay(ms);
+                        if (IsDisposed || !IsHandleCreated) return;
+                        try
+                        {
+                            BeginInvoke((Action)(() =>
+                            {
+                                if (!IsDisposed && _config.displayMode != "foreground")
+                                {
+                                    EnsureWallpaperAttached();
+                                }
+                            }));
+                        }
+                        catch { }
+                    }
+                });
+            }
 
             // Background native flight fetcher (bypasses browser CORS restrictions cleanly)
             _flightTimer = new Timer();
@@ -1618,6 +1669,30 @@ namespace EarthLiveWallpaper
             }
         }
 
+        private void EnsureWallpaperAttached()
+        {
+            if (_windowedPreview || _config.displayMode == "foreground" || IsDisposed || !IsHandleCreated) return;
+            if (_trayMenu != null && _trayMenu.Visible) return;
+
+            bool parentValid =
+                _isAttachedToWorkerW &&
+                _workerW != IntPtr.Zero &&
+                NativeMethods.IsWindow(_workerW) &&
+                NativeMethods.GetParent(Handle) == _workerW;
+
+            // Already attached to a valid WorkerW — do nothing so we never trigger desktop refresh or close menus
+            if (parentValid) return;
+
+            IntPtr freshWorkerW = NativeMethods.GetDesktopWorkerW();
+            if (freshWorkerW != IntPtr.Zero)
+            {
+                _workerW = freshWorkerW;
+                NativeMethods.SetParent(Handle, _workerW);
+                _isAttachedToWorkerW = true;
+                MoveToSelectedMonitor(false);
+            }
+        }
+
         private void CheckFullscreenAutoPause()
         {
             if (_windowedPreview || _config.displayMode == "foreground") return;
@@ -1714,7 +1789,7 @@ namespace EarthLiveWallpaper
                     }
                     else
                     {
-                        key.SetValue(StartupAppName, "\"" + Application.ExecutablePath + "\"");
+                        key.SetValue(StartupAppName, "\"" + Application.ExecutablePath + "\" --autostart");
                     }
                 }
             }
@@ -1758,12 +1833,17 @@ namespace EarthLiveWallpaper
             Application.SetCompatibleTextRenderingDefault(false);
 
             bool windowed = false;
+            bool autoStart = false;
             foreach (string a in args)
             {
                 if (a.Equals("--window", StringComparison.OrdinalIgnoreCase) ||
                     a.Equals("-w", StringComparison.OrdinalIgnoreCase))
                 {
                     windowed = true;
+                }
+                else if (a.Equals("--autostart", StringComparison.OrdinalIgnoreCase))
+                {
+                    autoStart = true;
                 }
             }
 
@@ -1785,7 +1865,7 @@ namespace EarthLiveWallpaper
                 return;
             }
 
-            Application.Run(new WallpaperForm(distPath, windowed));
+            Application.Run(new WallpaperForm(distPath, windowed, autoStart));
         }
     }
 }
